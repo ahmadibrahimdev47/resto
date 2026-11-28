@@ -93,6 +93,7 @@ class RestoSettings(Document):
 			if frappe.db.get_value("Account", row.account, "root_type") != "Expense":
 				frappe.throw(_("{0} is not an expense account").format(frappe.bold(row.account)))
 
+		self.validate_price_lists()
 		self.validate_food_cost_levels()
 		self.validate_consumables()
 		if not self.cashier_print_method:
@@ -122,6 +123,15 @@ class RestoSettings(Document):
 				frappe.throw(_("{0}: {1} is listed twice").format(label, frappe.bold(row.item_code)))
 			seen.add(row.item_code)
 
+	def validate_price_lists(self):
+		"""Each order type's list (D-298): an enabled selling list in the base list's currency."""
+		from resto.resto.pricing import TYPE_FIELDS
+
+		for field in TYPE_FIELDS.values():
+			problem = _price_list_problem(self, field)
+			if problem:
+				frappe.throw(problem)
+
 	def validate_food_cost_levels(self):
 		from resto.resto.food_cost import STEP_FIELDS, STEPS
 
@@ -130,6 +140,13 @@ class RestoSettings(Document):
 				self.set(field, STEPS[key])
 		if not flt(self.food_cost_yellow_step) < flt(self.food_cost_orange_step):
 			frappe.throw(_("Orange points above target must be more than Yellow points above target."))
+
+
+def _price_list_problem(settings, field):
+	from resto.resto import pricing
+
+	plist = settings.get(field)
+	return pricing.price_list_problem(plist, pricing.base_price_list(settings)) if plist else None
 
 
 def get_settings():

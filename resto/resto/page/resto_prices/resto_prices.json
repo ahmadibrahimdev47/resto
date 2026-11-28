@@ -1,0 +1,29 @@
+{
+ "content": null,
+ "creation": "2026-11-28 20:00:00.000000",
+ "docstatus": 0,
+ "doctype": "Page",
+ "idx": 0,
+ "modified": "2026-11-28 20:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Resto",
+ "name": "resto-prices",
+ "owner": "Administrator",
+ "page_name": "resto-prices",
+ "roles": [
+  {
+   "role": "Resto Manager"
+  },
+  {
+   "role": "Sales Master Manager"
+  },
+  {
+   "role": "System Manager"
+  }
+ ],
+ "script": null,
+ "standard": "Yes",
+ "style": null,
+ "system_page": 0,
+ "title": "Item Prices"
+}

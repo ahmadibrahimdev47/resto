@@ -4,9 +4,9 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import add_to_date, cint, flt, get_datetime, getdate, now_datetime, nowdate
+from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, nowdate
 
-from resto.resto import approval, billing, kitchen, packaging, printing, shift, sides
+from resto.resto import approval, billing, kitchen, packaging, pricing, printing, shift, sides
 from resto.resto.doctype.resto_modifier_group.resto_modifier_group import groups_for_item
 from resto.resto.doctype.resto_order.resto_order import ACTIVE, default_service_percent, discount_limit
 from resto.resto.utils import (
@@ -405,23 +405,18 @@ def _tax_added(pos_profile):
 def get_menu():
 	require_role(*STAFF)
 	settings = get_settings()
-	price_list = settings.selling_price_list or (
-		frappe.db.get_value("POS Profile", settings.pos_profile, "selling_price_list") if settings.pos_profile else None
-	)
+	price_list = pricing.base_price_list(settings)
 	if not price_list:
 		frappe.throw(_("Set a POS Profile or a Selling Price List in Resto Settings first"))
 
-	today = getdate()
-	prices = {}
-	for p in frappe.get_all(
-		"Item Price",
-		filters={"price_list": price_list, "selling": 1},
-		fields=["item_code", "price_list_rate", "customer", "valid_from", "valid_upto"],
-		order_by="valid_from asc",
-	):
-		if p.customer or (p.valid_from and getdate(p.valid_from) > today) or (p.valid_upto and getdate(p.valid_upto) < today):
-			continue
-		prices[p.item_code] = flt(p.price_list_rate)
+	# The base list's prices, and each order type's own list where it has one (D-298): a dish is on
+	# the menu with a price in either; the screen shows the price of the order's type.
+	base_prices = pricing.list_prices(price_list)
+	type_prices = {t: pricing.list_prices(plist) for t, plist in pricing.lists_by_type(settings).items()}
+	prices = dict(base_prices)
+	for own in type_prices.values():
+		for code, rate in own.items():
+			prices.setdefault(code, None)
 
 	allowed_groups = None
 	if settings.menu_item_group:
@@ -446,7 +441,9 @@ def get_menu():
 					"item_name": it.item_name,
 					"item_group": it.item_group,
 					"image": it.image,
-					"rate": prices[it.name],
+					"rate": base_prices.get(it.name),
+					# The order type's price where it has its own (else the base rate above).
+					"rates": {t: own[it.name] for t, own in type_prices.items() if it.name in own},
 					"has_modifiers": bool(groups_for_item(it.name)),
 				}
 			)

@@ -2441,24 +2441,25 @@ class RestoFloor {
 		if (this._printing) return this.printing_wait();
 		if (!this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
 		const o = this.order;
+		const rate = flt(this.menu_rate(item));
 		const same = o.items.find((d) => d.item_code === item.item_code && plain_line(d));
 		if (same) {
 			same.qty = flt(same.qty) + 1;
-			same.amount = flt(same.amount) + flt(item.rate);
+			same.amount = flt(same.amount) + rate;
 		} else {
 			o.items.push({
 				name: `__new_${frappe.utils.get_random(8)}`,
 				item_code: item.item_code,
 				item_name: item.item_name,
 				qty: 1,
-				rate: item.rate,
-				amount: flt(item.rate),
+				rate,
+				amount: rate,
 				kitchen_status: "Not Sent",
 				modifiers: "[]",
 				_pending: 1,
 			});
 		}
-		o.net_total = flt(o.net_total) + flt(item.rate);
+		o.net_total = flt(o.net_total) + rate;
 		this._gen++;
 		this._show_code = item.item_code;
 		if (this._tap_order && this._tap_order !== o.name) this.flush_taps();
@@ -2826,7 +2827,7 @@ class RestoFloor {
 					<span class="rf-bdg" style="display:none"></span>
 					${i.image ? `<img src="${esc(i.image)}" loading="lazy" alt="">` : `<span class="rf-ph ${shade(i.item_group)}">${esc((i.item_name || "?").trim().charAt(0))}</span>`}
 					<span class="rf-iname">${esc(i.item_name)}</span>
-					<span class="rf-irate">${money(i.rate)}${i.has_modifiers ? " ✱" : ""}</span></button>`
+					<span class="rf-irate">${money(this.menu_rate(i))}${i.has_modifiers ? " ✱" : ""}</span></button>`
 				)
 				.join("") || `<p class="rf-empty">${__("No items. Check prices in the price list {0}.", [esc(this.menu.price_list)])}</p>`
 		);
@@ -2835,6 +2836,12 @@ class RestoFloor {
 			this.add_item(item);
 		});
 		this.update_badges();
+	}
+
+	// A dish's price on this order (D-298): its order type's own price where it has one, else the base.
+	menu_rate(i) {
+		const own = i.rates && this.order ? i.rates[this.order.order_type] : undefined;
+		return own != null ? own : i.rate;
 	}
 
 	menu_matches(txt) {
@@ -2849,6 +2856,7 @@ class RestoFloor {
 		const t = norm(txt);
 		return this.menu.items.filter(
 			(i) =>
+				this.menu_rate(i) != null &&
 				(!this._group || i.item_group === this._group || txt) &&
 				(!t || norm(i.item_name).includes(t) || norm(i.item_code).includes(t) || (i.barcodes || []).includes(txt))
 		);

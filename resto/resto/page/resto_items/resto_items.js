@@ -82,6 +82,10 @@ class RestoItems {
 				this.can_reorder = d.can_reorder;
 				this.kitchen = d.kitchen_warehouse;
 				this.auto_reorder = d.auto_reorder;
+				if (!this.price_button && d.can_price) {
+					// Every price of each dish on one row (D-299).
+					this.price_button = this.page.add_inner_button(__("Item Prices", null, "Resto Prices"), () => frappe.set_route("resto-prices"));
+				}
 				if (!this.new_button && d.can_create) {
 					this.new_button = this.page.set_primary_action(__("New Item", null, "Resto Items"), () => frappe.new_doc("Item"), "add");
 				}

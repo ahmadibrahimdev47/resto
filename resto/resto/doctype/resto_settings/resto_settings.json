@@ -13,6 +13,11 @@
   "prepared_item_group",
   "column_break_items",
   "menu_item_group",
+  "prices_section",
+  "dine_in_price_list",
+  "takeaway_price_list",
+  "column_break_prices",
+  "delivery_price_list",
   "stock_section",
   "prepared_allow_negative",
   "column_break_stock",
@@ -96,7 +101,7 @@
    "reqd": 1
   },
   {
-   "description": "The selling price list used by the POS Profile. Menu dish prices are read from it.",
+   "description": "The base selling price list: menu dish prices are read from it, and from the order type's own list below where it has one.",
    "fieldname": "selling_price_list",
    "fieldtype": "Link",
    "label": "Selling Price List",
@@ -139,6 +144,37 @@
    "fieldtype": "Link",
    "label": "Menu Group",
    "options": "Item Group"
+  },
+  {
+   "fieldname": "prices_section",
+   "fieldtype": "Section Break",
+   "label": "Prices by Order Type",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "dine_in_price_list",
+   "fieldtype": "Link",
+   "options": "Price List",
+   "label": "Dine In Price List",
+   "description": "The prices of dine-in orders. Only the dishes whose price differs need a price here: any other dish is sold at the Selling Price List's price. Empty: dine-in orders use the Selling Price List."
+  },
+  {
+   "fieldname": "takeaway_price_list",
+   "fieldtype": "Link",
+   "options": "Price List",
+   "label": "Takeaway Price List",
+   "description": "The prices of takeaway orders. Only the dishes whose price differs need a price here: any other dish is sold at the Selling Price List's price. Empty: takeaway orders use the Selling Price List."
+  },
+  {
+   "fieldname": "column_break_prices",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "delivery_price_list",
+   "fieldtype": "Link",
+   "options": "Price List",
+   "label": "Delivery Price List",
+   "description": "The prices of delivery orders. Only the dishes whose price differs need a price here: any other dish is sold at the Selling Price List's price. Empty: delivery orders use the Selling Price List."
   },
   {
    "fieldname": "stock_section",
@@ -613,7 +649,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-11-28 16:00:00.000000",
+ "modified": "2026-11-28 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

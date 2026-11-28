@@ -3,9 +3,9 @@ import json
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import cint, flt, get_datetime, now_datetime
+from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import sides
+from resto.resto import pricing, sides
 from resto.resto.utils import CASHIER, MANAGER, WAITER, get_settings, has_role
 
 ACTIVE = ("Open", "Bill Requested")
@@ -191,6 +191,10 @@ class RestoOrder(Document):
 			frappe.throw(_("Order {0} is {1} and cannot be changed").format(self.name, _(self.before_doc.status, context="Resto")))
 
 	def set_price_list(self):
+		"""The order's list follows its type (D-298): the type's own list in Resto Settings, else the
+		base list (Resto Settings, else the POS Profile's). A dish missing from the type's list is
+		priced from the base list (flags.resto_base_price_list)."""
+		settings = get_settings()
 		if self.pos_profile:
 			profile_company, price_list = frappe.db.get_value(
 				"POS Profile", self.pos_profile, ["company", "selling_price_list"]
@@ -201,11 +205,18 @@ class RestoOrder(Document):
 						frappe.bold(self.pos_profile), frappe.bold(self.company)
 					)
 				)
-			self.price_list = get_settings().selling_price_list or price_list
-		elif not self.price_list:
-			self.price_list = get_settings().selling_price_list
+			base = settings.selling_price_list or price_list
+		else:
+			base = settings.selling_price_list
+		own = pricing.type_price_list(self.order_type, settings)
+		if own or base or not self.price_list:
+			self.price_list = own or base
+		self.flags.resto_base_price_list = base or self.price_list
 		if not self.price_list:
 			frappe.throw(_("Set a POS Profile or a Selling Price List in Resto Settings first"))
+
+	def line_rate(self, item_code):
+		return pricing.order_rate(item_code, self.price_list, self.flags.resto_base_price_list)
 
 	def validate_order_type(self):
 		if (
@@ -266,6 +277,9 @@ class RestoOrder(Document):
 	def validate_lines(self):
 		sides.clear_cache()
 		old_rows = {d.name: d for d in self.before_doc.items} if self.before_doc else {}
+		# The order type changed (D-298): every line takes the new type's price, sent or not. Nothing
+		# is billed yet (validate_order_type), and the kitchen does not see prices.
+		reprice = bool(self.before_doc and self.before_doc.order_type != self.order_type)
 		current = {d.name for d in self.items if d.name}
 
 		for name, old in old_rows.items():
@@ -297,6 +311,8 @@ class RestoOrder(Document):
 								row.idx, frappe.bold(row.item_name or row.item_code)
 							)
 						)
+				if reprice and row.kitchen_status != VOID:
+					row.rate = self.line_rate(row.item_code)
 				continue
 
 			if flt(row.qty) <= 0:
@@ -313,9 +329,9 @@ class RestoOrder(Document):
 			if not old and row.flags.resto_rate is not None:
 				# The rest of a line split by Resto's own server code keeps the line's price (D-219).
 				row.rate = row.flags.resto_rate
-			elif not old or old.item_code != row.item_code:
+			elif not old or old.item_code != row.item_code or reprice:
 				# Prices always come from the price list, never from the screen.
-				row.rate = get_item_rate(row.item_code, self.price_list)
+				row.rate = self.line_rate(row.item_code)
 			else:
 				# Same line: keep the price it got (a form or REST edit cannot change it).
 				row.rate = old.rate
@@ -494,29 +510,7 @@ def discount_limit():
 
 def get_item_rate(item_code, price_list, throw=True):
 	"""Selling rate of an item from the price list today (no customer-specific prices)."""
-	today = frappe.utils.getdate()
-	rows = frappe.get_all(
-		"Item Price",
-		filters={"item_code": item_code, "price_list": price_list, "selling": 1},
-		fields=["price_list_rate", "customer", "valid_from", "valid_upto", "uom"],
-		order_by="valid_from desc, modified desc",
-	)
-	stock_uom = frappe.get_cached_value("Item", item_code, "stock_uom")
-	for row in rows:
-		if row.customer:
-			continue
-		if row.valid_from and get_datetime(row.valid_from).date() > today:
-			continue
-		if row.valid_upto and get_datetime(row.valid_upto).date() < today:
-			continue
-		if row.uom and row.uom != stock_uom:
-			continue
-		return flt(row.price_list_rate)
-	if not throw:
-		return 0
-	frappe.throw(
-		_("Item {0} has no price in price list {1}").format(frappe.bold(item_code), frappe.bold(price_list))
-	)
+	return pricing.order_rate(item_code, price_list, throw=throw)
 
 
 def set_line_modifiers(row):

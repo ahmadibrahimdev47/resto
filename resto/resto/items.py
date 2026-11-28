@@ -119,9 +119,16 @@ def get_items(search=None, item_group=None, tag=None, status=None, start=0, page
 		"can_write": frappe.has_permission("Item", "write"),
 		"can_create": frappe.has_permission("Item", "create"),
 		"can_reorder": can_set_reorder(),
+		"can_price": _can_price(),
 		"kitchen_warehouse": kitchen,
 		"auto_reorder": cint(frappe.db.get_single_value("Stock Settings", "auto_indent")),
 	}
+
+
+def _can_price():
+	from resto.resto.prices import can_edit
+
+	return can_edit()
 
 
 @frappe.whitelist()

@@ -83,5 +83,7 @@ def get_selling_rate(item_code):
 	"""The price the floor charges today, the same lookup as orders use."""
 	from resto.resto.doctype.resto_order.resto_order import get_item_rate
 
-	price_list = get_settings().selling_price_list
+	from resto.resto.pricing import base_price_list
+
+	price_list = base_price_list(get_settings())
 	return get_item_rate(item_code, price_list, throw=False) if price_list else 0
