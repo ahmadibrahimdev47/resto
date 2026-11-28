@@ -151,14 +151,20 @@ class RestoPrices {
 		const r = cint($in.attr("data-r"));
 		const c = cint($in.attr("data-c"));
 		const col = this.columns[c];
-		const was = this.items[r].prices[col.price_list];
-		const now = RestoPrices.parse($in.val());
-		const bad = Number.isNaN(now) || (col.base && now == null && was != null);
-		$in.closest("td")
-			.toggleClass("rp-dirty", !bad && !RestoPrices.same(was, now))
-			.toggleClass("rp-bad", bad);
-		$in.attr("title", bad ? (Number.isNaN(now) ? __("Not a price", null, "Resto Prices") : __("The base list needs a price", null, "Resto Prices")) : "");
+		const st = RestoPrices.cell_state(col, this.items[r].prices[col.price_list], $in.val());
+		// Booleans only: jQuery's toggleClass flips the class on any other second argument.
+		$in.closest("td").toggleClass("rp-dirty", st.dirty).toggleClass("rp-bad", st.bad);
+		$in.attr("title", st.why ? __(st.why, null, "Resto Prices") : "");
 		this.state();
+	}
+
+	// A cell's state from what is typed in it: changed from the saved price, or not a price (a word,
+	// a negative number, or the base list emptied).
+	static cell_state(col, was, text) {
+		const now = RestoPrices.parse(text);
+		const why = Number.isNaN(now) ? "Not a price" : col.base && now == null && was != null ? "The base list needs a price" : "";
+		const bad = !!why;
+		return { now, bad, dirty: !bad && !RestoPrices.same(was, now), why };
 	}
 
 	dirty_count() {
