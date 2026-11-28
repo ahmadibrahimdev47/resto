@@ -81,12 +81,31 @@ class TestRoleLinks(IntegrationTestCase):
 		pages = {r.role for r in frappe.get_doc("Page", "resto-analytics").roles}
 		self.assertFalse(pages & {"Resto Cashier", "Resto Waiter", "Resto Host", "Resto Kitchen"})
 
-	def test_the_items_link_opens_for_every_role(self):
-		item = next(i for i in links() if i.get("label") == "Items")
-		self.assertEqual((item["link_type"], item["link_to"]), ("DocType", "Item"))
+	def test_the_items_link_opens_for_every_role_shown_it(self):
+		"""The items page (D-288) and the price grid (D-299): whoever sees the link opens the page;
+		the manager sees both, the floor roles neither, the kitchen the items alone."""
+		for label, page in (("Items", "resto-items"), ("Item Prices", "resto-prices")):
+			item = next(i for i in links() if i.get("label") == label)
+			self.assertEqual((item["link_type"], item["link_to"]), ("Page", page))
+		expected = {
+			"Resto Manager": {"resto-items", "resto-prices"},
+			"Resto Kitchen": {"resto-items"},
+			"Resto Cashier": set(),
+			"Resto Waiter": set(),
+			"Resto Host": set(),
+		}
 		for role, user in self.users.items():
+			if role not in expected:
+				continue
 			with self.subTest(role=role):
-				self.assertTrue(frappe.has_permission("Item", "read", user=user))
+				shown = shown_links(user) & {"resto-items", "resto-prices"}
+				self.assertEqual(shown, expected[role])
+				frappe.set_user(user)
+				for page in shown:
+					self.assertTrue(frappe.get_doc("Page", page).is_permitted())
+				frappe.set_user("Administrator")
+				if "resto-items" in shown:
+					self.assertTrue(frappe.has_permission("Item", "read", user=user))
 
 	def test_purchase_invoices_only_for_who_can_read_them(self):
 		# A DocType link is shown only to a user who can read the doctype, so shown means it opens.
@@ -431,7 +450,8 @@ class TestKitchenSeesNoMoney(IntegrationTestCase):
 			with self.subTest(report=report):
 				self.assertFalse(frappe.get_doc("Report", report).is_permitted())
 		frappe.set_user("Administrator")
-		self.assertTrue({"Resto Kitchen Ticket", "Item", "Resto Recipe", "Resto Prep", "Resto Waste"} <= shown)
+		self.assertTrue({"Resto Kitchen Ticket", "resto-items", "Resto Recipe", "Resto Prep", "Resto Waste"} <= shown)
+		self.assertNotIn("resto-prices", shown)
 
 	def test_the_kitchen_cannot_open_a_whole_order(self):
 		from resto.resto import floor

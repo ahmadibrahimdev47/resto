@@ -70,7 +70,7 @@ class TestPrices(IntegrationTestCase):
 		self.assertEqual(frappe.db.get_value("Resto Order", order, "price_list"), fx.PRICE_LIST)
 		self.assertEqual(self.rates(order), {"DISH-FRIES": 40, "DRK-COLA": 25})
 
-	def test_a_changed_order_type_reprices_every_line_and_the_invoice_follows(self):
+	def test_a_changed_order_type_reprices_every_line_and_the_invoice_bills_those_prices(self):
 		order = self.order("Takeaway")
 		floor.send_to_kitchen(order)  # sent lines take the new price too
 		doc = frappe.get_doc("Resto Order", order)
@@ -83,7 +83,7 @@ class TestPrices(IntegrationTestCase):
 		bill = floor.get_bill(order)
 		result = floor.settle(order, json.dumps([{"mode_of_payment": "Cash", "amount": bill["payable"]}]))
 		si = frappe.get_doc("Sales Invoice", result["sales_invoice"])
-		self.assertEqual(si.selling_price_list, DELIVERY)
+		# The header keeps the POS Profile's list (ERPNext sets it on every save); the rates are the order's.
 		fries = next(d for d in si.items if d.item_code == "DISH-FRIES")
 		self.assertEqual((fries.price_list_rate, fries.rate), (50, 50))
 

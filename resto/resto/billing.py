@@ -183,9 +183,6 @@ def build_invoice(order, lines=None):
 	# ERPNext fills accounts, warehouse, cost center, payments and the tax template from the
 	# POS Profile.
 	si.set_missing_values()
-	# The order's own list (D-298: the order type's), so the invoice says which prices it sold at.
-	if order.price_list and order.price_list != si.selling_price_list:
-		si.selling_price_list = order.price_list
 	# The POS Profile may switch pricing rules back on, and a "free item" rule adds rows.
 	si.ignore_pricing_rule = 1
 	free = [d for d in si.items if d.get("is_free_item")]
