@@ -423,6 +423,9 @@ class TestRestaurantFlow(IntegrationTestCase):
 
 		for name, extra in (
 			("Resto Sales Analysis", [{"group_by": g} for g in ("Day", "Hour", "Weekday", "Order Type", "Table", "Hall", "Waiter", "Item", "Item Group", "Payment Method")]),
+			("Resto Daily Sales", [{"view": "Days"}, {"view": "Items by Day", "show": "Qty"}, {"view": "Items by Day", "show": "Net Sales"}]),
+			("Resto Orders Register", [{"view": "Orders"}, {"view": "Invoices"}]),
+			("Resto Daily Purchases", [{"view": v} for v in ("Days", "Suppliers by Day")] + [{"view": "Items by Day", "show": s} for s in ("Qty", "Amount", "Average Rate")]),
 			("Resto Menu Engineering", [{}]),
 			("Resto Food Cost", [{"group_by": g} for g in ("Item", "Item Group", "Day")]),
 			("Resto Kitchen Times", [{"group_by": g} for g in ("Station", "Item", "Day", "Hour", "Waiter")]),

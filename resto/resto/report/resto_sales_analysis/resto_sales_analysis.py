@@ -54,6 +54,7 @@ def by_invoice(filters, group_by):
 	rows = frappe.db.sql(
 		f"""
 		select {expr} as `group`,
+			count(distinct case when si.is_return = 0 then coalesce(nullif(si.resto_order, ''), si.name) end) as orders,
 			sum(case when si.is_return = 0 then 1 else 0 end) as bills,
 			sum(case when si.is_return = 1 then 1 else 0 end) as returns,
 			sum(ifnull(si.resto_guests, 0)) as guests,
@@ -89,6 +90,8 @@ def by_invoice(filters, group_by):
 			r.group = frappe.utils.get_fullname(r.group)
 	columns = [
 		group_column(group_by),
+		# Restaurant orders (D-301): one however many bills paid it; a bill with no order is one of its own.
+		{"fieldname": "orders", "label": _("Orders", context="Resto Daily Reports"), "fieldtype": "Int", "width": 90},
 		{"fieldname": "bills", "label": _("Bills"), "fieldtype": "Int", "width": 80},
 		{"fieldname": "returns", "label": _("Returns"), "fieldtype": "Int", "width": 80},
 		{"fieldname": "guests", "label": _("Guests"), "fieldtype": "Int", "width": 80},
