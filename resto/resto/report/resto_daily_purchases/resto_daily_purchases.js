@@ -66,7 +66,14 @@ frappe.query_reports["Resto Daily Purchases"] = {
 	// The total row (is_total, added by the report) in bold; its date cell says Total.
 	formatter(value, row, column, data, default_formatter) {
 		if (data && data.is_total) {
-			return `<b>${column.fieldtype === "Date" ? __("Total") : default_formatter(value, row, column, data)}</b>`;
+			// The total row links nowhere: its label is plain text.
+			const text =
+				column.fieldtype === "Date"
+					? __("Total")
+					: column.fieldtype === "Link"
+						? frappe.utils.escape_html(value || "")
+						: default_formatter(value, row, column, data);
+			return `<b>${text}</b>`;
 		}
 		return default_formatter(value, row, column, data);
 	},

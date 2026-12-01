@@ -153,7 +153,10 @@ def by_day(filters, lines):
 		},
 		"type": "bar",
 	}
-	data.append(total_row(data, "day"))
+	total = total_row(data, "day")
+	# The suppliers of the whole period, not each day's count added up.
+	total["suppliers"] = len({r.supplier for r in lines if r.day in days})
+	data.append(total)
 	return columns, data, None, chart, summary
 
 
@@ -163,11 +166,13 @@ def suppliers_by_day(filters, lines):
 	data = matrix(rows, ("supplier",))
 	for d in data:
 		d["supplier_name"] = frappe.get_cached_value("Supplier", d["supplier"], "supplier_name")
+	# Suppliers named by their names: the name column would only repeat the supplier.
+	names = any(d["supplier_name"] != d["supplier"] for d in data)
 	if data:
-		data.append(total_row(data, "supplier_name", [c["fieldname"] for c in day_cols]))
+		data.append(total_row(data, "supplier_name" if names else "supplier", [c["fieldname"] for c in day_cols]))
 	columns = [
-		{"fieldname": "supplier", "label": _("Supplier"), "fieldtype": "Link", "options": "Supplier", "width": 140},
-		{"fieldname": "supplier_name", "label": _("Supplier Name"), "fieldtype": "Data", "width": 170},
+		{"fieldname": "supplier", "label": _("Supplier"), "fieldtype": "Link", "options": "Supplier", "width": 170},
+		*([{"fieldname": "supplier_name", "label": _("Supplier Name"), "fieldtype": "Data", "width": 170}] if names else []),
 		*day_cols,
 	]
 	return columns, data, None, None, None

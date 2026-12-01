@@ -148,7 +148,8 @@ def by_day(filters):
 			as_dict=True,
 		)
 	}
-	show_payments = cint(filters.get("payments", 1))
+	# The page sends the check only when it is on: a Check at 0 is left out of the filters.
+	show_payments = cint(filters.get("payments"))
 	paid, modes = payments_by_day(filters) if show_payments else ({}, [])
 	data = []
 	for day in period_days(filters):

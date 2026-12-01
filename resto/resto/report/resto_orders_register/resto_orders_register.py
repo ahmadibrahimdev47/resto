@@ -214,7 +214,7 @@ def common_columns(hall=False):
 		{"fieldname": "waiter", "label": _("Waiter"), "fieldtype": "Data", "width": 120},
 		{"fieldname": "cashier", "label": _("Cashier"), "fieldtype": "Data", "width": 120},
 		{"fieldname": "guests", "label": _("Guests"), "fieldtype": "Int", "width": 70},
-		{"fieldname": "items", "label": _("Items Count", context="Resto Orders Register"), "fieldtype": "Float", "width": 80},
+		{"fieldname": "items", "label": _("Items Count", context="Resto Orders Register"), "fieldtype": "Float", "precision": 2, "width": 80},
 		cur("items_total", _("Items Total")),
 		cur("discount", _("Discounts")),
 		cur("service", _("Service Charge")),

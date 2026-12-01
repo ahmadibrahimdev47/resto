@@ -43,7 +43,7 @@ class TestDailySales(IntegrationTestCase):
 		frappe.clear_document_cache("Resto Settings", "Resto Settings")
 
 	def day(self):
-		return today_row(sales.execute({**self.base, "view": "Days"})[1])
+		return today_row(sales.execute({**self.base, "view": "Days", "payments": 1})[1])
 
 	def qty(self, item_code, show="Qty"):
 		rows = sales.execute({**self.base, "view": "Items by Day", "show": show, "item_code": item_code})[1]
@@ -124,9 +124,11 @@ class TestDailySales(IntegrationTestCase):
 		self.assertAlmostEqual(flt(after.get(cash)) - flt(before.get(cash)), flt(bill["payable"]) - 10, 2)  # the change went back
 		self.assertAlmostEqual(flt(after.get(card)) - flt(before.get(card)), 10, 2)
 		self.assertAlmostEqual(after["collected"] - before["collected"], flt(bill["payable"]), 2)
-		# Turned off, the view has no column per mode.
-		narrow = today_row(sales.execute({**self.base, "view": "Days", "payments": 0})[1])
-		self.assertNotIn(cash, narrow)
+		# Turned off, the page sends no payments key at all (a Check at 0 is left out): no column per mode.
+		for off in ({}, {"payments": 0}):
+			columns, data = sales.execute({**self.base, "view": "Days", **off})[:2]
+			self.assertNotIn(cash, today_row(data))
+			self.assertNotIn(cash, [c["fieldname"] for c in columns])
 
 	def test_the_orders_register_ties_to_the_daily_sales(self):
 		from resto.resto.report.resto_orders_register import resto_orders_register as register
@@ -278,6 +280,9 @@ class TestDailyPurchases(IntegrationTestCase):
 		)
 		self.assertAlmostEqual(day["amount"], 120 + 80 + 100 + 150, 2)
 		self.assertAlmostEqual(day["drawer_amount"], 150, 2)
+		# A week of it: the total counts the suppliers of the week, not each day's count added up.
+		week = purchases.execute({**self.base, "from_date": add_days(nowdate(), -6), "view": "Days"})[1]
+		self.assertEqual(next(r for r in week if r.get("is_total"))["suppliers"], 1)
 		# The stock ledger: the receipt (not its invoice), the invoice that updates stock, the drawer's.
 		_qty, value = self.ledger((pr.name, pi.name, drawer))
 		self.assertAlmostEqual(day["amount"], flt(value), 2)
