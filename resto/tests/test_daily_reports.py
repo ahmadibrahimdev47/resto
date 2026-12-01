@@ -303,7 +303,10 @@ class TestDailyPurchases(IntegrationTestCase):
 
 		pi = self.invoice("RAW-BUN", 20, 5)
 		ret = make_return_doc("Purchase Invoice", pi.name)
-		ret.items[0].qty = -4
+		row = ret.items[0]
+		# The copied row keeps the invoice's received quantity; a part return moves them all.
+		row.qty = row.received_qty = row.stock_qty = -4
+		row.rejected_qty = 0
 		ret.insert(ignore_permissions=True)
 		ret.submit()
 		day = today_row(purchases.execute({**self.base, "view": "Days"})[1])
