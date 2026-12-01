@@ -6,11 +6,13 @@ It runs next to POSNext: floor bills become POS invoices in the cashier's POSNex
 ### Requirements
 
 - Frappe v16 and ERPNext v16 only.
+- [erp_enhancements](https://github.com/ahmadibrahimdev47/erp_enhancements): the Almarai font, the Arabic of Frappe/ERPNext's own texts and generic desk fixes. Get it on the bench first; bench installs it on a site before resto.
 
 ### Install
 
 ```bash
 cd ~/frappe-bench
+bench get-app https://github.com/ahmadibrahimdev47/erp_enhancements
 bench get-app <repo-url>
 bench --site <site> install-app resto
 bench --site <site> migrate

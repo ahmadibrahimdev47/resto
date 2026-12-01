@@ -8,9 +8,10 @@ app_license = "Proprietary"
 # Apps
 # ------------------
 
-required_apps = ["erpnext"]
+# erp_enhancements: the Almarai font, the Arabic of Frappe/ERPNext's own texts and generic desk fixes.
+required_apps = ["erpnext", "erp_enhancements"]
 
-# Arabic font served locally (restaurants often work offline).
+# The late-backup bar.
 app_include_css = "/assets/resto/css/resto.css"
 # Shared desk JS (Recipe Status dialog, food cost colors) as a bundle: every build gets a new
 # hashed URL, so browsers never keep running an old copy.
