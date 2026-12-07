@@ -111,7 +111,8 @@ function source_field(sources, label) {
 		label,
 		reqd: 1,
 		options: sources.map((x) => ({ value: x.key, label: x.label })),
-		default: (sources[0] || {}).key,
+		// The main safe first, when it is offered (D-318).
+		default: (sources.find((x) => x.main) || sources[0] || {}).key,
 	};
 }
 
@@ -1708,13 +1709,13 @@ class RestoFloor {
 		}
 		acts.push(
 			[SM("Staff Advance"), () => this.staff_advance(), "", SM("Owed by the worker until it is taken off their salary; paid from the source you choose.")],
-			[SM("Transfer into the Drawer"), () => this.cash_in(), "", SM("Money brought into the drawer from another place, or an advance paid back: the drawer's balance goes up.")]
+			[SM("Deposit from the Main Safe"), () => this.cash_in(), "", SM("Money brought into the drawer from the main safe (or another source, or an advance paid back): the drawer's balance goes up.")]
 		);
 		return acts;
 	}
 
 	drop_action() {
-		return [SM("Transfer from the Drawer"), () => this.cash_drop(), "", SM("Money taken from the drawer to another place (the main safe and the like): the drawer's balance goes down.")];
+		return [SM("Withdraw to the Main Safe"), () => this.cash_drop(), "", SM("Money taken from the drawer to the main safe (or another source): the drawer's balance goes down.")];
 	}
 
 	// The user button's menu (D-214), in two columns (D-266): the drawer's money on one side, the
@@ -2253,6 +2254,7 @@ class RestoFloor {
 		if (!data.modes.length) return frappe.msgprint(__("This shift has no cash payment method"));
 		// From a payment source (the main safe, a wallet…), an advance paid back, or another allowed account.
 		const reasons = (data.sources || []).map((x) => ({ value: "src:" + x.key, label: x.label }));
+		const main_safe = (data.sources || []).find((x) => x.main);
 		if (data.workers.length) reasons.push({ value: "Staff Advance Repaid", label: __("Staff Advance Repaid") });
 		if (data.accounts.length) reasons.push({ value: "Other", label: __("Other", null, "Resto") });
 		if (!reasons.length) {
@@ -2262,9 +2264,10 @@ class RestoFloor {
 		const request_id = frappe.utils.get_random(20);
 		const worker = (e) => data.workers.find((w) => w.employee === e) || {};
 		const d = new frappe.ui.Dialog({
-			title: SM("Transfer into the Drawer"),
+			title: SM("Deposit from the Main Safe"),
 			fields: [
-				{ fieldname: "reason", fieldtype: "Select", label: __("From"), reqd: 1, options: [{ value: "", label: "" }, ...reasons], default: reasons.length === 1 ? reasons[0].value : "" },
+				// The main safe is chosen already; the other sources stay on the list (D-318).
+				{ fieldname: "reason", fieldtype: "Select", label: __("From"), reqd: 1, options: [{ value: "", label: "" }, ...reasons], default: main_safe ? "src:" + main_safe.key : reasons.length === 1 ? reasons[0].value : "" },
 				{
 					fieldname: "employee",
 					fieldtype: "Select",
@@ -2330,7 +2333,7 @@ class RestoFloor {
 		const left = (m) => (data.left || {})[m];
 		const left_text = (m) => (data.after_close ? __("Left of the count: {0}", [money(left(m))]) : "");
 		const d = new frappe.ui.Dialog({
-			title: SM("Transfer from the Drawer"),
+			title: SM("Withdraw to the Main Safe"),
 			fields: [
 				{
 					fieldname: "note_html",
@@ -2548,7 +2551,7 @@ class RestoFloor {
 					const done = new frappe.ui.Dialog({ title: __("Shift closed: {0}", [res.closing]), size: "large", fields: [{ fieldname: "html", fieldtype: "HTML" }] });
 					done.fields_dict.html.$wrapper.html(this.shift_report(res, false));
 					// The cash counted taken to the safe now, leaving the change for tomorrow (D-245).
-					done.set_secondary_action_label(SM("Transfer from the Drawer"));
+					done.set_secondary_action_label(SM("Withdraw to the Main Safe"));
 					done.set_secondary_action(() => this.cash_drop());
 					// The closing report on paper, for the manager to sign (Resto Shift Close).
 					done.set_primary_action(__("Print"), () =>

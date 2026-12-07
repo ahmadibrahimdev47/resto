@@ -48,6 +48,10 @@
   "payment_sources",
   "asset_purchase",
   "asset_accounts",
+  "monthly_depreciation",
+  "monthly_depreciation_from",
+  "monthly_depreciation_amount",
+  "depreciation_accounts",
   "salary_account",
   "fixed_expense_accounts",
   "followed_accounts",
@@ -381,6 +385,37 @@
    "description": "The fixed asset accounts the cashier may choose. Empty: every fixed asset account of the company."
   },
   {
+   "default": "0",
+   "depends_on": "asset_purchase",
+   "description": "Books the same depreciation on the last day of every month, once: debit the company's Depreciation Expense Account, credit its Accumulated Depreciation Account. No Asset documents are used.",
+   "fieldname": "monthly_depreciation",
+   "fieldtype": "Check",
+   "label": "Fixed Monthly Depreciation"
+  },
+  {
+   "depends_on": "eval:doc.asset_purchase && doc.monthly_depreciation",
+   "description": "No month ending before this date is posted.",
+   "fieldname": "monthly_depreciation_from",
+   "fieldtype": "Date",
+   "label": "Starting From",
+   "mandatory_depends_on": "eval:doc.asset_purchase && doc.monthly_depreciation"
+  },
+  {
+   "depends_on": "eval:doc.asset_purchase && doc.monthly_depreciation",
+   "description": "Used when the table below is empty.",
+   "fieldname": "monthly_depreciation_amount",
+   "fieldtype": "Currency",
+   "label": "Monthly Depreciation Amount"
+  },
+  {
+   "depends_on": "eval:doc.asset_purchase && doc.monthly_depreciation",
+   "description": "An amount for each asset account, instead of the one amount above.",
+   "fieldname": "depreciation_accounts",
+   "fieldtype": "Table",
+   "label": "Monthly Depreciation per Asset Account",
+   "options": "Resto Depreciation Account"
+  },
+  {
    "fieldname": "salary_account",
    "fieldtype": "Link",
    "label": "Salaries Account",
@@ -707,7 +742,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 18:00:00.000000",
+ "modified": "2026-12-07 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

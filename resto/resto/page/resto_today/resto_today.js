@@ -66,6 +66,10 @@ class RestoToday {
 		};
 		const range = d.from_date === d.to_date ? frappe.datetime.str_to_user(d.from_date) : `${frappe.datetime.str_to_user(d.from_date)} – ${frappe.datetime.str_to_user(d.to_date)}`;
 		$(this.page.body).find(".rt-dates").text(range);
+		// «تسجيل إهلاك» (D-319), where asset purchases are on.
+		if (d.depreciation && !this.depreciation_btn) {
+			this.depreciation_btn = this.page.add_inner_button(__("Record Depreciation", null, "Resto Today"), () => this.record_depreciation());
+		}
 		// No shift open: the board shows the day, and says so.
 		$(this.page.body)
 			.find(".rt-note")
@@ -91,6 +95,14 @@ class RestoToday {
 					card("cash_and_bank", __("Cash and Bank", null, "Resto Main Accounts"), d.cash_and_bank, cur(d.cash_and_bank.value)),
 					card("supplier_dues", __("Supplier Dues", null, "Resto Main Accounts"), d.supplier_dues, cur(d.supplier_dues.value)),
 					card("stock_value", __("Stock Value", null, "Resto Today"), d.stock_value, d.stock_value && cur(d.stock_value.value)),
+					// D-319: shown where asset purchases are on.
+					card(
+						"depreciation",
+						__("This Month's Depreciation", null, "Resto Today"),
+						d.depreciation,
+						d.depreciation && (d.depreciation.posted ? `${cur(d.depreciation.value)} ✓` : __("Not recorded yet", null, "Resto Today")),
+						d.depreciation && !d.depreciation.posted ? "rt-warn" : ""
+					),
 				]),
 				group(__("Purchases and Expenses", null, "Resto Today"), [
 					card("purchases", __("Purchases (before Taxes)"), d.purchases, cur(d.purchases.value)),
@@ -112,6 +124,50 @@ class RestoToday {
 				]),
 			].join("")
 		);
+	}
+
+	// Depreciation as an amount, with no Asset document (D-319).
+	async record_depreciation() {
+		const data = await frappe.xcall("resto.resto.depreciation.depreciation_data");
+		const request_id = frappe.utils.get_random(20);
+		const d = new frappe.ui.Dialog({
+			title: __("Record Depreciation", null, "Resto Today"),
+			fields: [
+				{ fieldname: "amount", fieldtype: "Currency", label: __("Amount"), reqd: 1 },
+				{ fieldname: "posting_date", fieldtype: "Date", label: __("Posting Date"), default: data.posting_date, reqd: 1 },
+				{
+					fieldname: "asset_account",
+					fieldtype: "Select",
+					label: __("Asset Account"),
+					options: data.accounts.map((a) => ({ value: a.name, label: a.account_name })),
+					default: data.accounts.length === 1 ? data.accounts[0].name : "",
+					reqd: data.accounts.length ? 1 : 0,
+					hidden: data.accounts.length ? 0 : 1,
+				},
+				{ fieldname: "remarks", fieldtype: "Data", label: __("Note") },
+				{
+					fieldname: "how",
+					fieldtype: "HTML",
+					options: `<p class="text-muted">${__("Debit {0}, credit {1}: the company's depreciation accounts. No Asset document is made.", [
+						frappe.utils.escape_html(data.expense_account),
+						frappe.utils.escape_html(data.accumulated_account),
+					])}</p>`,
+				},
+			],
+			primary_action_label: __("Save and Post"),
+			primary_action: async (v) => {
+				d.disable_primary_action();
+				try {
+					const je = await frappe.xcall("resto.resto.depreciation.record", { ...v, request_id });
+					d.hide();
+					frappe.show_alert({ message: __("Recorded: {0}", [je]), indicator: "green" });
+					this.load();
+				} finally {
+					d.enable_primary_action();
+				}
+			},
+		});
+		d.show();
 	}
 
 	open(link) {

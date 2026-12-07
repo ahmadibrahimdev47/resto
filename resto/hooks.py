@@ -91,7 +91,8 @@ on_login = "resto.resto.approval.on_login"
 get_website_user_home_page = "resto.resto.landing.home_page"
 
 scheduler_events = {
-	"daily": ["resto.api.refresh_recipe_costs"],
+	# «إهلاك شهري ثابت» (D-319): posted on the month's last day, once.
+	"daily": ["resto.api.refresh_recipe_costs", "resto.resto.depreciation.post_monthly"],
 	# The nightly backup and its off-site copy (D-256): managers are told once a day while late.
 	"hourly": ["resto.resto.backup_watch.check", "resto.resto.floor.free_forgotten_tables"],
 }

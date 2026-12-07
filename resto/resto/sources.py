@@ -99,8 +99,13 @@ def bill_modes(modes):
 
 
 def public(shift, kind):
-	"""The sources as the floor's dialogs show them."""
-	return [{"key": s.key, "label": s.label, "drawer": int(s.drawer)} for s in sources(shift, kind)]
+	"""The sources as the floor's dialogs show them; `main` marks the main safe, which a transfer into
+	or out of the drawer starts on (D-318)."""
+	safe = get_settings().get("main_safe_account")
+	return [
+		{"key": s.key, "label": s.label, "drawer": int(s.drawer), "main": int(s.key == SAFE or bool(safe and s.account == safe))}
+		for s in sources(shift, kind)
+	]
 
 
 def resolve(shift, kind, source=None, mode_of_payment=None):

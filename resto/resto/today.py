@@ -75,7 +75,14 @@ def get_overview(period="shift", company=None):
 		"stock_value": _optional(stock_value, company),
 		"short_items": _optional(short_items, company),
 		"food_cost": _optional(food_cost, dates),
+		"depreciation": _optional(depreciation_status, company),
 	}
+
+
+def depreciation_status(company):
+	from resto.resto.depreciation import month_status
+
+	return month_status(company)
 
 
 def shift_sales(dates):

@@ -99,6 +99,7 @@ class RestoSettings(Document):
 			if frappe.db.get_value("Account", row.account, "root_type") != "Expense":
 				frappe.throw(_("{0} is not an expense account").format(frappe.bold(row.account)))
 		self.validate_payment_sources()
+		self.validate_monthly_depreciation()
 
 		self.validate_price_lists()
 		self.validate_food_cost_levels()
@@ -107,6 +108,27 @@ class RestoSettings(Document):
 			self.cashier_print_method = "Server Printer" if self.cashier_printer else "Browser Button"
 		if self.cashier_print_method == "Server Printer" and not self.cashier_printer:
 			frappe.throw(_("Choose the cashier printer, or another printing method"))
+
+	def validate_monthly_depreciation(self):
+		"""D-319: asset accounts of the company, and an amount to post."""
+		for row in self.get("depreciation_accounts") or []:
+			company, account_type, is_group = frappe.db.get_value(
+				"Account", row.account, ["company", "account_type", "is_group"]
+			) or (None, None, None)
+			if company != self.company or account_type != "Fixed Asset" or is_group:
+				frappe.throw(
+					_("Row {0}: {1} is not a fixed asset account of company {2}").format(
+						row.idx, frappe.bold(row.account), frappe.bold(self.company)
+					)
+				)
+			if flt(row.amount) <= 0:
+				frappe.throw(_("Row {0}: the monthly amount must be more than zero").format(row.idx))
+		if cint(self.get("asset_purchase")) and cint(self.get("monthly_depreciation")):
+			if not self.get("depreciation_accounts") and flt(self.get("monthly_depreciation_amount")) <= 0:
+				frappe.throw(_("Enter the monthly depreciation amount, or an amount for each asset account"))
+			from resto.resto.depreciation import company_accounts
+
+			company_accounts(self.company)
 
 	def validate_payment_sources(self):
 		"""Each source once; one the shift counts is a payment method of the shift, any other a cash

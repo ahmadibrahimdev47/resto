@@ -28,7 +28,8 @@ def voided_items(filters):
 	data = frappe.db.sql(
 		"""
 		select o.name as resto_order, date(o.opened_at) as date, o.resto_table, oi.item_code, oi.item_name,
-			oi.qty, oi.amount, oi.void_reason, oi.voided_by, o.waiter,
+			oi.qty, oi.amount, coalesce(nullif(trim(oi.void_reason), ''), '—') as void_reason, oi.voided_by,
+			oi.modified as voided_on, o.waiter,
 			if(oi.station is null or oi.station = '', 0, 1) as was_sent, o.status as order_status
 		from `tabResto Order Item` oi join `tabResto Order` o on o.name = oi.parent
 		where oi.kitchen_status = 'Void' and o.company = %(company)s
@@ -49,6 +50,8 @@ def voided_items(filters):
 		{"fieldname": "was_sent", "label": _("Was Cooked"), "fieldtype": "Check", "width": 90},
 		{"fieldname": "void_reason", "label": _("Void Reason"), "fieldtype": "Data", "width": 180},
 		link("voided_by", _("Voided By"), "User"),
+		# A voided line is not changed after: its last change is the void (D-312: shown when reasons are optional).
+		{"fieldname": "voided_on", "label": _("Voided On"), "fieldtype": "Datetime", "width": 150},
 		link("waiter", _("Waiter"), "User"),
 		{"fieldname": "order_status", "label": _("Order Status"), "fieldtype": "Data", "width": 100},
 	]
@@ -184,7 +187,8 @@ def cancelled_orders(filters):
 	data = frappe.db.sql(
 		"""
 		select o.name as resto_order, date(o.opened_at) as date, o.order_type, o.resto_table, o.net_total,
-			o.cancel_reason, o.waiter, o.modified_by as cancelled_by,
+			coalesce(nullif(trim(o.cancel_reason), ''), '—') as cancel_reason, o.waiter, o.modified_by as cancelled_by,
+			o.modified as cancelled_on,
 			(select count(*) from `tabResto Order Item` oi where oi.parent = o.name and ifnull(oi.station, '') != '') as sent_lines
 		from `tabResto Order` o
 		where o.status = 'Cancelled' and o.company = %(company)s
@@ -203,6 +207,7 @@ def cancelled_orders(filters):
 		{"fieldname": "cancel_reason", "label": _("Cancel Reason"), "fieldtype": "Data", "width": 200},
 		link("waiter", _("Waiter"), "User"),
 		link("cancelled_by", _("Cancelled By"), "User"),
+		{"fieldname": "cancelled_on", "label": _("Cancelled On"), "fieldtype": "Datetime", "width": 150},
 	]
 	return columns, data
 
