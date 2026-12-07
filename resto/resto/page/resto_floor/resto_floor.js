@@ -3102,6 +3102,7 @@ class RestoFloor {
 					<div class="rf-chead"><b>${__("Order", null, "Resto")}</b><span class="rf-ccount"></span><span class="rf-spacer"></span>
 						<button class="rf-btn rf-sm" data-act="note">${__("Note")}</button>
 						${o.staff_meal ? `<button class="rf-btn rf-sm" data-act="staff_item">${__("Free Ingredient")}</button>` : `<button class="rf-btn rf-sm" data-act="discount">${__("Discount")}</button>`}
+						${this.can_cancel() ? `<button class="rf-btn rf-sm rf-btn-cancel" data-act="cancel">${__("Cancel Order")}</button>` : ""}
 						<button class="rf-ib rf-sm" data-act="more" title="${__("More")}" aria-label="${__("More")}">${ICON.more}</button></div>
 					<div class="rf-kslot"></div>
 					<div class="rf-lines"></div>
@@ -3958,6 +3959,7 @@ class RestoFloor {
 			return this.reload_quietly(o.name);
 		}
 		if (act === "pay") return this.pay();
+		if (act === "cancel") return this.cancel();
 		if (act === "staff_post") return this.post_staff_meal();
 		if (act === "staff_item") return this.staff_item();
 		if (act === "more") return this.more_menu(e);
@@ -3967,25 +3969,45 @@ class RestoFloor {
 		if (act === "new_customer") return this.edit_info(true);
 	}
 
+	// Who may cancel an order (the server's cancel_order: waiters and cashiers; a manager too).
+	can_cancel() {
+		const r = this.floor.roles;
+		return !!(r.waiter || r.cashier || r.manager);
+	}
+
+	// «إجراءات الطلب» (D-321): one line under each entry saying what it does, and only the entries that
+	// apply to this order's type and state.
 	more_menu() {
 		const o = this.order;
+		const dine_in = o.order_type === "Dine In";
+		const full_form = this.floor.roles.manager
+			? [[__("Open the Full Order Document"), () => frappe.set_route("Form", "Resto Order", o.name), "", __("Every detail of the order, in the system's form (for the manager)")]]
+			: [];
+		const cancel = this.can_cancel() ? [[__("Cancel Order"), () => this.cancel(), "rf-danger"]] : [];
+		const several = (list) => list.length > 1 || (list.length === 1 && flt(list[0].qty) > 1);
 		if (o.staff_meal) {
 			// A staff meal: no bill, customer, table or course firing.
-			const staff = [[__("Note"), () => this.action("note")]];
+			const staff = [[__("Note"), () => this.action("note"), "", __("A note for this meal")]];
 			const many = o.sides_enabled ? o.items.filter((d) => d.kitchen_status === "Not Sent" && d.has_sides) : [];
-			if (many.length > 1 || (many.length === 1 && flt(many[0].qty) > 1)) staff.push([__("Sides for Several Dishes"), () => this.pick_side_lines(many)]);
-			staff.push([__("Open Full Form"), () => frappe.set_route("Form", "Resto Order", o.name)], [__("Cancel Order"), () => this.cancel(), "rf-danger"]);
-			return this.menu_dialog(__("Order Actions"), staff);
+			if (several(many)) staff.push([__("Sides for Several Dishes"), () => this.pick_side_lines(many), "", __("Choose the sides of several dishes at once")]);
+			return this.menu_dialog(__("Order Actions"), [...staff, ...full_form, ...cancel]);
 		}
-		const acts = [
-			[__("Fire Course"), () => this.action("fire")],
-			[__("Served"), () => this.action("served")],
-			[__("Discount"), () => this.action("discount")],
-			[__("Guests and Customer"), () => this.action("customer")],
-		];
+		const acts = [];
+		if (o.items.some((d) => d.hold && d.kitchen_status === "Not Sent")) {
+			acts.push([__("Send Held Dishes to the Kitchen"), () => this.action("fire"), "", __("Dishes held for their course, such as the main course after the starters")]);
+		}
+		if (o.items.some((d) => d.kitchen_status === "Ready")) {
+			acts.push([__("Ready Dishes Served"), () => this.action("served"), "", __("Marks what came out of the kitchen as brought to the guests")]);
+		}
+		acts.push(
+			[__("Discount"), () => this.action("discount"), "", __("A discount on the whole order (a percentage or an amount)")],
+			dine_in
+				? [__("Guests and Customer"), () => this.action("customer"), "", __("Search for a customer or add one, and the number of guests")]
+				: [__("Customer Details"), () => this.action("customer"), "", __("Search for a customer or add one")]
+		);
 		const with_sides = o.sides_enabled ? o.items.filter((d) => d.kitchen_status === "Not Sent" && d.has_sides) : [];
-		if (with_sides.length > 1 || (with_sides.length === 1 && flt(with_sides[0].qty) > 1)) {
-			acts.push([__("Sides for Several Dishes"), () => this.pick_side_lines(with_sides)]);
+		if (several(with_sides)) {
+			acts.push([__("Sides for Several Dishes"), () => this.pick_side_lines(with_sides), "", __("Choose the sides of several dishes at once")]);
 		}
 		if (o.print_sides || o.items.some((d) => d.sides_text && d.kitchen_status !== "Void")) {
 			// One entry that shows its state: ☑ printed, ☐ not printed.
@@ -3996,16 +4018,25 @@ class RestoFloor {
 					frappe.show_alert({ message: o.print_sides ? __("Sides will not be printed on the receipt") : __("Sides will be printed on the receipt"), indicator: "green" });
 					this.load_order(o.name);
 				},
+				"",
+				__("Whether the guest's receipt lists each dish's sides"),
 			]);
 		}
-		if (o.order_type === "Dine In") {
-			if (this.can_set_kitchen_state()) acts.push([__("Kitchen State", null, "Resto Kitchen State"), () => this.kitchen_state_menu()]);
-			acts.push([__("Move to Table"), () => this.move()], [__("Merge Table Into This"), () => this.merge()]);
+		if (dine_in) {
+			if (this.can_set_kitchen_state()) {
+				acts.push([__("Kitchen State", null, "Resto Kitchen State"), () => this.kitchen_state_menu(), "", __("Where the dishes are, set here when the kitchen has no screen")]);
+			}
+			acts.push(
+				[__("Move to Table"), () => this.move(), "", __("Moves the order as it is to a free table")],
+				[__("Merge Table Into This"), () => this.merge(), "", __("Adds another table's order to this one and frees that table")]
+			);
 		}
-		if (o.order_type === "Delivery") acts.push([__("Delivery Status"), () => this.delivery()]);
-		if (this.floor.roles.manager) acts.push([__("Service Charge"), () => this.service()]);
-		acts.push([__("Open Full Form"), () => frappe.set_route("Form", "Resto Order", o.name)], [__("Cancel Order"), () => this.cancel(), "rf-danger"]);
-		this.menu_dialog(__("Order Actions"), acts);
+		if (o.order_type === "Delivery") acts.push([__("Delivery Status"), () => this.delivery(), "", __("Where the delivery is: on its way, delivered")]);
+		// The service charge is a dine-in matter; an order that already has one can still change it.
+		if (this.floor.roles.manager && (dine_in || flt(o.service_charge_percent))) {
+			acts.push([__("Service Charge"), () => this.service(), "", __("Changes the service charge % for this order only")]);
+		}
+		this.menu_dialog(__("Order Actions"), [...acts, ...full_form, ...cancel]);
 	}
 
 	// Where the order's dishes are, set from the floor (D-293): for a kitchen that runs on printers
@@ -4902,12 +4933,19 @@ class RestoFloor {
 		.rf-body { flex:1; min-width:0; display:flex; flex-direction:column; gap:16px; }
 		.rf-side { width:340px; flex-shrink:0; background:var(--rf-card); border:1px solid var(--rf-line); border-radius:14px; overflow:hidden; }
 		.rf-side-h { height:56px; display:flex; align-items:center; gap:8px; padding:0 16px; border-bottom:1px solid var(--rf-line); font-size:16px; }
-		.rf-side-l { display:flex; flex-direction:column; max-height:calc(100vh - 260px); overflow:auto; }
+		.rf-side-l { display:flex; flex-direction:column; gap:8px; padding:8px; max-height:calc(100vh - 260px); overflow:auto; }
+		.rf-side-l .rf-orow { border:1px solid var(--rf-line); border-radius:12px; background:var(--rf-card); }
+		.rf-orow, .rf-tbl { transition:transform .12s ease, box-shadow .12s ease, border-color .12s ease, background-color .12s ease; }
+		.rf-orow:hover, .rf-orow:focus-visible { border-color:var(--rf-ink); box-shadow:0 4px 12px rgba(0,0,0,.08); transform:translateY(-1px); }
+		.rf-orow:active { transform:scale(.98); box-shadow:none; }
+		.rf-tbl:hover, .rf-tbl:focus-visible { box-shadow:0 6px 16px rgba(0,0,0,.10); transform:translateY(-2px); outline:none; }
+		.rf-btn-cancel { color:var(--rf-red); border-color:var(--rf-red); }
+		.rf-btn-cancel:hover { background:var(--rf-red-soft); }
 		.rf-grid { display:grid; gap:16px; }
 		.rf-grid.locked .rf-tbl { opacity:.5; filter:grayscale(.6); }
 		.rf-tbl { position:relative; border-radius:14px; border:2px solid var(--rf-line); padding:16px; display:flex; flex-direction:column; gap:10px; min-height:168px;
 			text-align:start; cursor:pointer; background:var(--rf-card); color:var(--rf-ink); user-select:none; }
-		.rf-tbl:active { transform:scale(.98); }
+		.rf-tbl:active { transform:scale(.98); box-shadow:none; }
 		.rf-tbl.round { border-radius:28px; }
 		.rf-ttop, .rf-tfoot { display:flex; align-items:center; gap:8px; width:100%; }
 		.rf-ttop { flex-wrap:wrap; row-gap:4px; }
