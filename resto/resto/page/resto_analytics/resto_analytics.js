@@ -175,7 +175,6 @@ class RestoAnalytics {
 			"Resto Kitchen vs Invoices",
 			"Resto Waste Analysis",
 			"Resto Customer Insights",
-			"Resto Returning Customers",
 			"Resto Purchase Price Changes",
 			"Resto Negative Prepared Stock",
 		];
