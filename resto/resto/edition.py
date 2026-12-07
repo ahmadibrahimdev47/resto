@@ -1,9 +1,10 @@
 """The operation edition (D-314): «كاملة» or «مبسطة», a setting in Resto Settings.
 
-In «مبسطة» a restaurant user (a restaurant role, no full ERPNext role, as in landing.py) is shown one
-app, «المطعم»: the other apps leave the apps screen and the rail, every other sidebar is left out, and
-the restaurant sidebar is regrouped into a short list by task. Accountants and administrators keep the
-whole system, and «كاملة» shows everything as before.
+In «مبسطة» a restaurant user (landing.keeps_full_desk: a restaurant role, not System Manager, and
+either the restaurant's manager or no accounting role) is shown one app, «المطعم»: the other apps leave
+the apps screen and the rail, every other sidebar is left out, and the restaurant sidebar is regrouped
+into a short list by task. Administrators and accountants keep the whole system, and «كاملة» shows
+everything as before.
 
 It changes only what the desk is sent at sign-in (the boot), after Frappe has built it for the user:
 nothing is disabled, every permission stays as it is, and the rows kept are the restaurant sidebar's

@@ -44,11 +44,42 @@ class TestLanding(IntegrationTestCase):
 				frappe.set_user("Administrator")
 
 	def test_full_erpnext_users_keep_the_desk(self):
-		accountant = user_with_email("manager-accountant@resto.test", "Resto Manager")
+		accountant = user_with_email("cashier-accountant@resto.test", "Resto Cashier")
 		frappe.get_doc("User", accountant).add_roles("Accounts Manager")
-		for user in ("Administrator", accountant, user_with("Accounts User"), "Guest"):
+		admin = user_with_email("manager-admin@resto.test", "Resto Manager")
+		frappe.get_doc("User", admin).add_roles("System Manager")
+		for user in ("Administrator", accountant, admin, user_with("Accounts User"), "Guest"):
 			with self.subTest(user=user):
 				self.assertIsNone(landing.home_page(user))
+
+	def test_a_manager_with_accounting_roles_lands_on_the_board(self):
+		"""The restaurant manager needs Accounts User for the reports; it does not decide (D-315)."""
+		manager = user_with_email("manager-accounts@resto.test", "Resto Manager")
+		frappe.get_doc("User", manager).add_roles("Accounts User", "Purchase User", "Stock User", "Resto Cashier")
+		frappe.set_user(manager)
+		self.assertEqual(landing.home_page(manager), "desk/resto-today")
+
+	def test_restaurant_staff_open_the_restaurant_app_after_signing_in(self):
+		"""Frappe sends a signed-in desk user to their default app's route (D-315)."""
+		from frappe.apps import get_default_path
+
+		cashier = user_with_email(f"default-app-{frappe.generate_hash(length=6)}@resto.test", "Resto Cashier")
+		self.assertEqual(frappe.db.get_value("User", cashier, "default_app"), "resto")
+		frappe.set_user(cashier)
+		self.assertEqual(get_default_path(), "/restaurant")
+		frappe.set_user("Administrator")
+
+		# Made an administrator: the default this set is cleared.
+		frappe.get_doc("User", cashier).add_roles("System Manager")
+		self.assertFalse(frappe.db.get_value("User", cashier, "default_app"))
+
+		# One a user chose is never touched.
+		other = user_with_email(f"default-own-{frappe.generate_hash(length=6)}@resto.test", "Resto Waiter")
+		frappe.db.set_value("User", other, "default_app", "erpnext")
+		landing.sync_default_app(other)
+		self.assertEqual(frappe.db.get_value("User", other, "default_app"), "erpnext")
+		frappe.get_doc("User", other).add_roles("System Manager")
+		self.assertEqual(frappe.db.get_value("User", other, "default_app"), "erpnext")
 
 	def test_the_hook_is_what_frappe_asks(self):
 		from resto import hooks

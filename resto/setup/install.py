@@ -323,8 +323,9 @@ def setup():
 	grant_report_roles(FINANCIAL_REPORTS, MANAGER)
 	grant_report_roles(STOCK_REPORTS, MANAGER)
 	keep_money_from_the_kitchen()
-	from resto.resto.landing import clear_home_pages
+	from resto.resto.landing import clear_home_pages, sync_all_default_apps
 
+	sync_all_default_apps()
 	clear_home_pages()
 
 

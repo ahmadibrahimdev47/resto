@@ -90,7 +90,7 @@ class TestEdition(IntegrationTestCase):
 
 	def test_full_roles_keep_everything(self):
 		self.set_edition(edition.SIMPLIFIED)
-		for roles in (["Resto Manager", "Accounts User"], ["System Manager"], ["Stock User"]):
+		for roles in (["Resto Cashier", "Accounts User"], ["Resto Manager", "System Manager"], ["Stock User"]):
 			boot = fake_boot()
 			edition.apply(boot, roles=roles)
 			self.assertEqual(boot, fake_boot(), roles)

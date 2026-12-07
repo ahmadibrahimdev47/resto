@@ -43,6 +43,8 @@ after_migrate = "resto.setup.install.after_migrate"
 after_app_install = "resto.setup.install.after_app_install"
 
 doc_events = {
+	# Restaurant staff open the restaurant app after signing in (D-315).
+	"User": {"on_update": "resto.resto.landing.on_user_update"},
 	# The Recipe tab on Item edits the item's Resto Recipe (see resto/resto/item_recipe.py).
 	"Item": {
 		"before_insert": "resto.resto.item_variant.space_variant_code",
