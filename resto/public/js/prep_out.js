@@ -119,7 +119,10 @@ function prep(p, done) {
 				const r = await frappe.xcall("resto.resto.sold_out.quick_prep", { prep_item: p.prep_item, qty });
 				d.hide();
 				if (r.submitted) {
-					frappe.show_alert({ message: __("Prep recorded: {0}", [r.name], "Resto Sold Out"), indicator: "green" });
+					const said = __("Prep recorded: {0}", [r.name], "Resto Sold Out");
+					// Stock below zero before it: a short note, not the stock ledger's warning (D-332).
+					if (r.note) frappe.msgprint({ title: __("Prep Recorded", null, "Resto Sold Out"), message: `${said}<br>${__("Note:", null, "Resto Sold Out")} ${r.note}`, indicator: "blue" });
+					else frappe.show_alert({ message: said, indicator: "green" });
 					done(p.prep_item, r.state);
 				} else {
 					frappe.msgprint(__("The prep is recorded and waits for the manager's approval", null, "Resto Sold Out"));

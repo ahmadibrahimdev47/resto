@@ -7,6 +7,7 @@ bench --site test.resto run-tests --module resto.tests.test_daily_follow_up
 import json
 
 import frappe
+from frappe import _
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, add_months, add_to_date, flt, get_first_day, get_last_day, getdate, now_datetime, nowdate
 
@@ -242,7 +243,12 @@ class TestDailyFollowUp(IntegrationTestCase):
 
 			# By one who submits it: the Manufacture entry of the daily prep, in stock, the run-out gone.
 			made = max(-held, 0) + 2  # above zero whatever the real stock was
+			frappe.db.set_value("Bin", bin_name, "actual_qty", held)  # the real stock again
+			frappe.local.message_log = []
 			done = sold_out.quick_prep(prep, made)
+			# Below zero before it: our short note, not the stock ledger's popup (D-332).
+			warned = [m for m in frappe.local.message_log if (frappe.parse_json(m) if isinstance(m, str) else m).get("title") == _("Warning on Negative Stock")]
+			self.assertEqual((bool(done["note"]), warned), (held < 0, []))
 			doc = frappe.get_doc("Resto Prep", done["name"])
 			self.assertEqual((done["submitted"], doc.docstatus, doc.warehouse, flt(doc.items[0].qty)), (1, 1, fx.KITCHEN, made))
 			self.assertEqual(frappe.db.get_value("Stock Entry", doc.items[0].stock_entry, ["purpose", "docstatus"]), ("Manufacture", 1))

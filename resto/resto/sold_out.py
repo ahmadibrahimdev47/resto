@@ -330,7 +330,23 @@ def quick_prep(prep_item, qty):
 	)
 	doc.insert()
 	submitted = frappe.has_permission("Resto Prep", "submit", doc)
+	note = None
 	if submitted:
+		was_below_zero = flt(frappe.db.get_value("Bin", {"item_code": prep_item, "warehouse": doc.warehouse}, "actual_qty")) < 0
 		doc.submit()
 		publish("sold_out")
-	return {"name": doc.name, "submitted": int(bool(submitted)), "state": state()}
+		if was_below_zero:
+			# Said plainly with the result (D-332), in place of the stock ledger's own popup.
+			_drop_negative_stock_warning()
+			note = _(
+				"Some of it was sold before its prep was recorded, so the cost of what was sold meanwhile was estimated.",
+				context="Resto Sold Out",
+			)
+	return {"name": doc.name, "submitted": int(bool(submitted)), "note": note, "state": state()}
+
+
+def _drop_negative_stock_warning():
+	"""The stock ledger's popup on an entry that covers stock gone below zero."""
+	title = _("Warning on Negative Stock")
+	log = getattr(frappe.local, "message_log", None) or []
+	frappe.local.message_log = [m for m in log if (frappe.parse_json(m) if isinstance(m, str) else m).get("title") != title]
