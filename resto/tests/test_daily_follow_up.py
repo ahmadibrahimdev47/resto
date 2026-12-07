@@ -226,9 +226,19 @@ class TestDailyFollowUp(IntegrationTestCase):
 		self.assertEqual(table["link"]["page"], "resto-floor")
 		self.assertNotIn(asked, [r["link"]["order"] for r in by_kind["table"]])  # opened just now
 		late = [r for r in by_kind["ticket"] if r["order"] == long]
-		self.assertTrue(late and late[0]["minutes"] >= 15 and late[0]["link"]["page"] == "resto-kitchen")
+		# One row for the order, whatever tickets other tests left open.
+		self.assertEqual(len(late), 1)
+		self.assertTrue(late[0]["minutes"] >= 15 and late[0]["link"]["page"] == "resto-kitchen")
 		bill = next(r for r in by_kind["bill"] if r["link"]["order"] == asked)
 		self.assertGreaterEqual(bill["minutes"], 20)
+
+		# A ticket left open from an earlier business day is not late: it is counted in one row.
+		for ticket in frappe.get_all("Resto Kitchen Ticket", filters={"resto_order": asked}, pluck="name"):
+			frappe.db.set_value("Resto Kitchen Ticket", ticket, "sent_at", add_to_date(now, days=-3))
+		tickets = [r for r in today.get_attention(fx.COMPANY)["rows"] if r["kind"] == "ticket"]
+		self.assertNotIn(asked, [r["order"] for r in tickets])
+		old = [r for r in tickets if not r["order"]]
+		self.assertTrue(len(old) == 1 and old[0]["minutes"] is None and old[0]["link"]["page"] == "resto-kitchen")
 
 		# A ticket under the threshold is not late.
 		setting(kitchen_late_minutes=60)

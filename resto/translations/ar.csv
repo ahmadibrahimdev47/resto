@@ -2290,3 +2290,5 @@
 "The kitchen screen names the dishes that use it and asks; nothing is marked until someone presses «Sold Out Today».","تعرض شاشة المطبخ الأطباق التي تستخدمه وتسأل، ولا يُعلَّم شيء حتى يضغط أحد «نفد اليوم».",""
 "{0} ran out of prep","{0} نفدت من التحضير",""
 "{0} still on the menu","{0} ما زالت متاحة",""
+"Kitchen tickets not closed: {0}","تذاكر مطبخ لم تُغلق: {0}","Resto Today"
+"From an earlier business day","من يوم عمل سابق","Resto Today"

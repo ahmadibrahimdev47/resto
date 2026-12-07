@@ -94,7 +94,8 @@ class RestoToday {
 						<span><b>${esc(r.title)}</b> · ${esc(r.note)}</span><span class="rt-att-time">${__("Sold Out Today")}?</span></div>`;
 				}
 				this.att_links[`r${i}`] = r.link;
-				const time = RestoToday.duration(r.minutes);
+				// No time on the row of tickets left from an earlier day: how many says it.
+				const time = r.minutes == null ? "" : RestoToday.duration(r.minutes);
 				return `<div class="rt-att-row" data-att="r${i}" role="link" tabindex="0">
 					<span><b>${esc(r.title)}</b> · ${esc(r.note)}</span>
 					<span class="rt-att-time ${r.since ? "muted" : ""}">${r.since ? __("for {0}", [time], "Resto Today") : time}</span></div>`;

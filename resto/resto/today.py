@@ -367,34 +367,63 @@ def long_tables(company, now):
 
 
 def late_tickets(now):
-	from resto.resto.kitchen import late_minutes
+	"""Kitchen tickets of this business day past the late threshold, one row per order (its latest
+	ticket's time, its stations). Tickets left open from an earlier business day are not late, they
+	were not closed: one row says how many, so a forgotten one does not read as days late."""
+	from resto.resto.kitchen import business_day_start, late_minutes
 
-	late = late_minutes()
+	late, day_start = late_minutes(), business_day_start(now)
+	open_tickets = {"status": ("in", ("New", "In Progress")), "ticket_type": "Order", "sent_at": ("is", "set")}
 	tickets = frappe.get_all(
 		"Resto Kitchen Ticket",
-		filters={"status": ("in", ("New", "In Progress")), "ticket_type": "Order", "sent_at": ("is", "set")},
+		filters=open_tickets,
+		# Brought back to the kitchen: timed from then, as the kitchen screen times it.
+		or_filters={"sent_at": (">=", day_start), "recalled_at": (">=", day_start)},
 		fields=["name", "resto_order", "order_type", "resto_table", "order_no", "station", "sent_at", "recalled_at"],
 		order_by="sent_at asc",
-		limit=200,
+		limit=500,
 	)
-	rows = []
+	orders = {}
 	for t in tickets:
-		# Brought back to the kitchen: timed from then, as the kitchen screen times it.
 		minutes = _minutes(t.recalled_at or t.sent_at, now)
 		if minutes < late:
 			continue
-		rows.append(
-			{
+		row = orders.get(t.resto_order)
+		if not row:
+			row = orders[t.resto_order] = {
 				"kind": "ticket",
 				"order": t.resto_order,
 				"title": _order_label(t.order_type, t.resto_table, t.order_no, t.resto_order),
-				"note": _("Late in the kitchen", context="Resto Today") + (f" · {t.station}" if t.station else ""),
+				"stations": [],
 				"minutes": minutes,
 				"link": {"page": "resto-kitchen"},
 			}
+		row["minutes"] = max(row["minutes"], minutes)
+		if t.station and t.station not in row["stations"]:
+			row["stations"].append(t.station)
+	rows = sorted(orders.values(), key=lambda r: -r["minutes"])[:LIMIT]
+	for r in rows:
+		stations = r.pop("stations")
+		r["note"] = _("Late in the kitchen", context="Resto Today") + (f" · {'، '.join(stations)}" if stations else "")
+
+	old = frappe.db.sql(
+		"""select count(*) from `tabResto Kitchen Ticket`
+		where status in ('New', 'In Progress') and ticket_type = 'Order' and sent_at is not null
+			and coalesce(recalled_at, sent_at) < %s""",
+		day_start,
+	)[0][0]
+	if old:
+		rows.append(
+			{
+				"kind": "ticket",
+				"order": None,
+				"title": _("Kitchen tickets not closed: {0}", context="Resto Today").format(old),
+				"note": _("From an earlier business day", context="Resto Today"),
+				"minutes": None,
+				"link": {"page": "resto-kitchen"},
+			}
 		)
-	rows.sort(key=lambda r: -r["minutes"])
-	return rows[:LIMIT]
+	return rows
 
 
 def unpaid_bills(company, now):
