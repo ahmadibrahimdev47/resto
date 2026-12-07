@@ -177,8 +177,11 @@ class TestDailyFollowUp(IntegrationTestCase):
 			self.assertNotIn(dish_code, sold_out.out_codes())
 
 			frappe.set_user("kitchen@resto.test")
-			sold_out.suggestion_mark(prep, "Grill")
+			others = [d["item_code"] for d in suggested("Grill")[0]["dishes"] if d["item_code"] != dish_code]
+			# Only the dishes ticked (D-331): the others stay on the menu.
+			sold_out.suggestion_mark(prep, "Grill", json.dumps([dish_code]))
 			self.assertIn(dish_code, sold_out.out_codes())
+			self.assertFalse(set(others) & sold_out.out_codes())
 			self.assertEqual(frappe.db.get_value("Resto Sold Out", {"item_code": dish_code, "active": 1}, "marked_by"), "kitchen@resto.test")
 			# Answered on one screen: gone from all of them, even with the dish put back.
 			frappe.set_user("Administrator")
@@ -207,6 +210,47 @@ class TestDailyFollowUp(IntegrationTestCase):
 			self.assertFalse(sold_out.prep_suggestions())
 		finally:
 			frappe.db.set_value("Bin", bin_name, "actual_qty", held)
+			frappe.defaults.clear_default(key)
+
+	def test_marking_only_ticked_dishes_and_prepping_from_the_run_out(self):
+		prep = "PREP-PATTY"
+		key = f"resto_prep_out_dismissed:{prep}"
+		fx.receive(fx.KITCHEN, [(prep, 1, 10), ("RAW-BEEF", 50, 300)])
+		bin_name = frappe.db.get_value("Bin", {"item_code": prep, "warehouse": fx.KITCHEN})
+		held = flt(frappe.db.get_value("Bin", bin_name, "actual_qty"))
+		suggested = lambda: [x for x in sold_out.prep_suggestions() if x["prep_item"] == prep]  # noqa: E731
+		frappe.defaults.clear_default(key)
+		try:
+			frappe.db.set_value("Bin", bin_name, "actual_qty", 0)
+			s = suggested()[0]
+			self.assertEqual((s["can_prep"], s["uom"]), (1, frappe.db.get_value("Item", prep, "stock_uom")))
+
+			# Nothing listed ticked: nothing marked, and the run-out is answered all the same.
+			sold_out.suggestion_mark(prep, None, json.dumps(["RAW-POTATO"]))
+			self.assertFalse({d["item_code"] for d in s["dishes"]} & sold_out.out_codes())
+			self.assertFalse(suggested())
+			frappe.defaults.clear_default(key)
+
+			# «تحضير» by a user who records the prep but does not submit it: a draft, the run-out stays.
+			frappe.set_user("kitchen@resto.test")
+			self.assertTrue(suggested()[0]["can_prep"])
+			draft = sold_out.quick_prep(prep, 1)
+			self.assertEqual((draft["submitted"], frappe.db.get_value("Resto Prep", draft["name"], "docstatus")), (0, 0))
+			self.assertTrue(suggested())
+			frappe.set_user("Administrator")
+			frappe.delete_doc("Resto Prep", draft["name"], force=True)
+
+			# By one who submits it: the Manufacture entry of the daily prep, in stock, the run-out gone.
+			made = max(-held, 0) + 2  # above zero whatever the real stock was
+			done = sold_out.quick_prep(prep, made)
+			doc = frappe.get_doc("Resto Prep", done["name"])
+			self.assertEqual((done["submitted"], doc.docstatus, doc.warehouse, flt(doc.items[0].qty)), (1, 1, fx.KITCHEN, made))
+			self.assertEqual(frappe.db.get_value("Stock Entry", doc.items[0].stock_entry, ["purpose", "docstatus"]), ("Manufacture", 1))
+			self.assertGreater(fx.bin_qty(prep), 0)
+			self.assertFalse(suggested())
+			self.assertRaises(frappe.ValidationError, sold_out.quick_prep, prep, 0)
+		finally:
+			frappe.set_user("Administrator")
 			frappe.defaults.clear_default(key)
 
 	# ------------------------------------------------------------------ «محتاج انتباهك»

@@ -27,45 +27,66 @@ resto.prep_out.dismiss_all = function (list) {
 	return frappe.xcall("resto.resto.sold_out.suggestion_dismiss_all", { prep_items: list.map((p) => p.prep_item) });
 };
 
-// «عرض»: one row per ingredient. on_answer(prep_item, sold_out_state) after each answer.
+// «عرض»: one row per ingredient. on_answer(prep_item, sold_out_state) when one is answered.
+// Each row ticks the dishes to close (all at first, D-331) and, for whoever records prep, «تحضير».
 resto.prep_out.dialog = function (list, { can_mark, station, on_answer }) {
 	const left = list.slice();
 	const d = new frappe.ui.Dialog({
 		title: __("Ran out of prep", null, "Resto Sold Out"),
+		size: "large",
 		fields: [{ fieldname: "rows", fieldtype: "HTML" }],
 	});
+	const dish = (x, hidden) =>
+		`<label class="resto-po-dish${hidden ? " resto-po-more" : ""}"${hidden ? ' style="display:none"' : ""}>
+			<input type="checkbox" data-dish="${esc(x.item_code)}" checked> ${esc(x.item_name || x.item_code)}</label>`;
 	const draw = () => {
 		if (!left.length) return d.hide();
 		d.fields_dict.rows.$wrapper.html(
 			`<div class="resto-po-list">${left
-				.map(
-					(p) => `<div class="resto-po-row" data-prep="${esc(p.prep_item)}">
-						<div><b>${__('"{0}" ran out of prep.', [esc(p.prep_name || p.prep_item)], "Resto Sold Out")}</b>
-						<div class="text-muted small">${__("The dishes that use it: {0}. Make them «Sold Out Today»?", [resto.prep_out.dish_names(p.dishes)], "Resto Sold Out")}</div></div>
+				.map((p) => {
+					const more = p.dishes.length - SHOWN_DISHES;
+					return `<div class="resto-po-row" data-prep="${esc(p.prep_item)}">
+						<div class="resto-po-head"><b>${__('"{0}" ran out of prep.', [esc(p.prep_name || p.prep_item)], "Resto Sold Out")}</b>
+						<span class="text-muted small">${__("Tick the dishes to make «Sold Out Today»", null, "Resto Sold Out")}</span></div>
+						<div class="resto-po-dishes">${p.dishes.map((x, n) => dish(x, n >= SHOWN_DISHES)).join("")}
+						${more > 0 ? `<a href="#" class="resto-po-all">${__("and {0} more", [more], "Resto Sold Out")}</a>` : ""}</div>
 						<div class="resto-po-btns"><button class="btn btn-default btn-sm" data-act="suggestion_dismiss">${__("Not Now", null, "Resto Sold Out")}</button>
-						${can_mark ? `<button class="btn btn-warning btn-sm" data-act="suggestion_mark">${__("Sold Out Today")}</button>` : ""}</div></div>`
-				)
+						${p.can_prep ? `<button class="btn btn-default btn-sm" data-act="prep">${__("Prep", null, "Resto Sold Out")}</button>` : ""}
+						${can_mark ? `<button class="btn btn-warning btn-sm" data-act="suggestion_mark">${__("Sold Out Today")}</button>` : ""}</div></div>`;
+				})
 				.join("")}</div>
 			<style>.resto-po-list{display:flex;flex-direction:column;gap:10px}
-			.resto-po-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border-color)}
-			.resto-po-row:last-child{border-bottom:0}.resto-po-row>div:first-child{flex:1;min-width:200px}
-			.resto-po-btns{display:flex;gap:6px}</style>`
+			.resto-po-row{display:flex;flex-direction:column;gap:6px;padding:8px 0;border-bottom:1px solid var(--border-color)}
+			.resto-po-row:last-child{border-bottom:0}.resto-po-head{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline}
+			.resto-po-dishes{display:flex;flex-wrap:wrap;gap:4px 14px}.resto-po-dish{margin:0;font-weight:normal;cursor:pointer}
+			.resto-po-btns{display:flex;gap:6px;justify-content:flex-end}</style>`
 		);
 	};
-	d.fields_dict.rows.$wrapper.on("click", "[data-act]", async (e) => {
+	const done = (prep_item, state) => {
+		left.splice(left.findIndex((p) => p.prep_item === prep_item), 1);
+		on_answer && on_answer(prep_item, state);
+		draw();
+	};
+	const $w = d.fields_dict.rows.$wrapper;
+	$w.on("click", ".resto-po-all", (e) => {
+		e.preventDefault();
+		$(e.currentTarget).hide().closest(".resto-po-dishes").find(".resto-po-more").show();
+	});
+	$w.on("click", "[data-act]", async (e) => {
 		const $b = $(e.currentTarget);
 		const $row = $b.closest("[data-prep]");
 		const prep_item = $row.attr("data-prep");
 		const method = $b.attr("data-act");
+		if (method === "prep") return prep(left.find((p) => p.prep_item === prep_item), done);
+		const args = { prep_item };
+		if (method === "suggestion_mark") {
+			args.station = station || null;
+			args.dishes = $row.find("[data-dish]:checked").map((n, el) => $(el).attr("data-dish")).get();
+			if (!args.dishes.length) return frappe.show_alert({ message: __("Tick at least one dish", null, "Resto Sold Out"), indicator: "orange" });
+		}
 		$row.find("button").prop("disabled", true);
 		try {
-			const r = await frappe.xcall(`resto.resto.sold_out.${method}`, {
-				prep_item,
-				...(method === "suggestion_mark" ? { station: station || null } : {}),
-			});
-			left.splice(left.findIndex((p) => p.prep_item === prep_item), 1);
-			on_answer && on_answer(prep_item, r);
-			draw();
+			done(prep_item, await frappe.xcall(`resto.resto.sold_out.${method}`, args));
 		} catch (err) {
 			$row.find("button").prop("disabled", false);
 		}
@@ -74,3 +95,39 @@ resto.prep_out.dialog = function (list, { can_mark, station, on_answer }) {
 	d.show();
 	return d;
 };
+
+// «تحضير»: the prepared quantity, recorded as the daily prep (D-331). In stock at once for whoever
+// submits the prep; else waiting for the manager, and the run-out stays.
+function prep(p, done) {
+	if (!p) return;
+	const hint = flt(p.yield_qty) ? __("Recipe yield: {0} {1}", [flt(p.yield_qty), __(p.yield_uom || p.uom || "")], "Resto Sold Out") : "";
+	const d = new frappe.ui.Dialog({
+		title: __("Prep {0}", [esc(p.prep_name || p.prep_item)], "Resto Sold Out"),
+		fields: [
+			{
+				fieldname: "qty",
+				fieldtype: "Float",
+				label: __("Prepared Quantity ({0})", [__(p.uom || "")], "Resto Sold Out"),
+				description: hint,
+				reqd: 1,
+			},
+		],
+		primary_action_label: __("Save"),
+		primary_action: async ({ qty }) => {
+			d.disable_primary_action();
+			try {
+				const r = await frappe.xcall("resto.resto.sold_out.quick_prep", { prep_item: p.prep_item, qty });
+				d.hide();
+				if (r.submitted) {
+					frappe.show_alert({ message: __("Prep recorded: {0}", [r.name], "Resto Sold Out"), indicator: "green" });
+					done(p.prep_item, r.state);
+				} else {
+					frappe.msgprint(__("The prep is recorded and waits for the manager's approval", null, "Resto Sold Out"));
+				}
+			} finally {
+				d.enable_primary_action();
+			}
+		},
+	});
+	d.show();
+}

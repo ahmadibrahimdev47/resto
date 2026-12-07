@@ -8,7 +8,7 @@ marked it and when, and who put it back on the menu.
 
 import frappe
 from frappe import _
-from frappe.utils import cint, now_datetime
+from frappe.utils import cint, flt, now_datetime, nowdate
 
 from resto.resto.utils import CASHIER, KITCHEN, WAITER, get_settings, has_role, publish, require_role
 
@@ -214,7 +214,28 @@ def _suggestion(row, station, menu, out):
 		"prep_name": row.item_name,
 		"qty": row.actual_qty,
 		"dishes": [{"item_code": i["item_code"], "item_name": i["item_name"]} for i in dishes],
+		**_prep_hint(row.item_code),
 	}
+
+
+def _prep_hint(prep_item):
+	"""For «تحضير» on a suggestion (D-331): whether this user records prep, the stock unit, and the
+	recipe's yield as the hint."""
+	recipe = _prep_recipe(prep_item)
+	return {
+		"can_prep": int(bool(recipe) and frappe.has_permission("Resto Prep", "create")),
+		"uom": frappe.get_cached_value("Item", prep_item, "stock_uom"),
+		"yield_qty": recipe.quantity if recipe else 0,
+		"yield_uom": recipe.uom if recipe else "",
+	}
+
+
+def _prep_recipe(prep_item):
+	from resto.resto.doctype.resto_recipe.resto_recipe import PREPARED
+
+	return frappe.db.get_value(
+		"Resto Recipe", {"item": prep_item, "recipe_type": PREPARED, "is_active": 1}, ["name", "quantity", "uom"], as_dict=True
+	)
 
 
 def prep_suggestions(station=None):
@@ -240,13 +261,18 @@ def _ran_out_row(prep_item):
 
 
 @frappe.whitelist(methods=["POST"])
-def suggestion_mark(prep_item, station=None):
-	"""«نفد اليوم» on a suggestion: every dish it listed is marked, by whoever pressed it."""
+def suggestion_mark(prep_item, station=None, dishes=None):
+	"""«نفد اليوم» on a suggestion: the dishes it listed are marked, by whoever pressed it; with
+	`dishes`, only those ticked of them (D-331): a sauce in many trays need not close all of them."""
 	_check_marking()
 	row = _ran_out_row(prep_item)
 	suggestion = _suggestion(row, station, _menu(), out_codes())
-	for dish in (suggestion or {}).get("dishes") or []:
-		_set(dish["item_code"], 1)
+	listed = [d["item_code"] for d in (suggestion or {}).get("dishes") or []]
+	if dishes is not None:
+		ticked = set(frappe.parse_json(dishes) if isinstance(dishes, str) else dishes)
+		listed = [d for d in listed if d in ticked]
+	for item_code in listed:
+		_set(item_code, 1)
 	# Answered: the suggestion ends on every screen (D-328), as «ليس الآن» does.
 	_answered(prep_item, row)
 	publish("sold_out")
@@ -276,3 +302,35 @@ def suggestion_dismiss_all(prep_items):
 		if item in ran_out:
 			_answered(item, ran_out[item])
 	publish("sold_out")
+
+
+@frappe.whitelist(methods=["POST"])
+def quick_prep(prep_item, qty):
+	"""«تحضير» on a suggestion (D-331): a daily prep of that one prepared item, recorded as the daily
+	prep is (Resto Prep, its Manufacture entry from the recipe, in the kitchen store). Submitted when
+	this user may submit the prep, so it is in stock at once and the run-out ends everywhere; else
+	saved for the manager to approve. A raw item short stops it with the stock's own message."""
+	if not frappe.has_permission("Resto Prep", "create"):
+		frappe.throw(_("You are not allowed to do this."), frappe.PermissionError)
+	if flt(qty) <= 0:
+		frappe.throw(_("Enter the prepared quantity", context="Resto Sold Out"))
+	recipe = _prep_recipe(prep_item)
+	if not recipe:
+		frappe.throw(_("{0} has no active prepared ingredient recipe").format(frappe.bold(prep_item)))
+	settings = get_settings()
+	doc = frappe.get_doc(
+		{
+			"doctype": "Resto Prep",
+			"company": settings.company,
+			"posting_date": nowdate(),
+			"warehouse": settings.kitchen_warehouse,
+			"items": [{"recipe": recipe.name, "item_code": prep_item, "qty": flt(qty)}],
+			"remarks": _("Prepared after it ran out", context="Resto Sold Out"),
+		}
+	)
+	doc.insert()
+	submitted = frappe.has_permission("Resto Prep", "submit", doc)
+	if submitted:
+		doc.submit()
+		publish("sold_out")
+	return {"name": doc.name, "submitted": int(bool(submitted)), "state": state()}
