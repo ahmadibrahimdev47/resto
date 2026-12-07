@@ -68,6 +68,7 @@ def get_overview(period="shift", company=None):
 		**(shift_sales(dates) if period == "shift" else sales(dates)),
 		**purchases(dates),
 		"expenses": drawer_expenses(dates),
+		**controls(dates),
 		"drawer": drawer_cash(company),
 		**floor_now(company),
 		**accounts(company),
@@ -179,14 +180,32 @@ def purchases(dates):
 	}
 
 
+def controls(dates):
+	"""Voids and cancellations of the period (D-312): with the PIN or the reasons off they are the
+	owner's after-the-fact review. Read from the voids and discounts report, each kind its own view."""
+	from resto.resto.report.resto_voids_and_discounts import resto_voids_and_discounts as report
+
+	out = {}
+	for key, kind, value in (
+		("voided", "Voided Items", lambda data: sum(flt(d.get("amount")) for d in data)),
+		("cancelled_orders", "Cancelled Orders", len),
+		("cancelled_bills", "Cancelled Invoices", len),
+	):
+		filters = {**dates, "type": kind}
+		data = [d for d in report.execute(dict(filters))[1] if isinstance(d, dict) and not d.get("is_total")]
+		out[key] = {"value": value(data), "count": len(data), "link": report_link("Resto Voids and Discounts", filters)}
+	return out
+
+
 def drawer_expenses(dates):
-	"""Expenses paid from a cashier's drawer (D-205): the Journal Entries of the shifts, in force and
-	dated in the period. The link lists those entries."""
+	"""Expenses paid through the shift menu (D-205), from the drawer or another payment source
+	(D-310): the Journal Entries of the shifts, in force and dated in the period; equipment bought
+	(D-311) is not an expense. The link lists those entries."""
 	rows = frappe.db.sql(
 		"""select e.journal_entry, e.amount
 		from `tabResto Shift Expense` e
 		join `tabJournal Entry` je on je.name = e.journal_entry
-		where e.parenttype = 'Resto Shift' and je.docstatus = 1 and je.company = %(company)s
+		where e.parenttype = 'Resto Shift' and je.docstatus = 1 and je.company = %(company)s and ifnull(e.is_asset, 0) = 0
 			and je.posting_date between %(from_date)s and %(to_date)s""",
 		dates,
 		as_dict=True,

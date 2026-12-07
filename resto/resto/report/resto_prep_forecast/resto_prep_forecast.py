@@ -59,6 +59,8 @@ def prepare(filters):
 	f.view = "Ingredients" if f.view == "Ingredients" else "Dishes"
 	f.kitchen = company_warehouse(settings.kitchen_warehouse, f.company)
 	f.main = company_warehouse(settings.main_warehouse, f.company)
+	if f.main == f.kitchen:
+		f.main = None  # one store (D-313): what is short is bought, nothing is transferred
 	return f
 
 
@@ -178,7 +180,7 @@ def get_plan(filters):
 		names = {d.item: d.item_name or d.item for d in plan.dishes}
 		plan.notes.append(_("Dishes without a recipe are not in the ingredients: {0}.").format(
 			", ".join(frappe.bold(names.get(i, i)) for i in plan.no_recipe)))
-	if not f.kitchen or not f.main:
+	if not f.kitchen:
 		plan.notes.append(_("Set the Main Store and the Kitchen Warehouse of this company in Restaurant Settings to compare with stock."))
 	plan.message = " ".join([plan.message, *plan.notes])
 	return plan
@@ -434,6 +436,8 @@ def make_transfer(filters):
 	frappe.has_permission("Stock Entry", "create", throw=True)
 	plan = plan_for_draft(filters)
 	f = plan.filters
+	if f.kitchen and not f.main:
+		frappe.throw(_("The kitchen is the only store: there is nothing to transfer"))
 	if not f.kitchen or not f.main:
 		frappe.throw(_("Set the Main Store and the Kitchen Warehouse of this company in Restaurant Settings first"))
 	rows = [r for r in plan.raw if r.to_transfer > EPS]

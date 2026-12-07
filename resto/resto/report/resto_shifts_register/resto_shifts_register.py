@@ -59,6 +59,27 @@ def shift_bills(names):
 	)
 
 
+def shift_voids(names):
+	"""{shift: {voided, cancelled}}: the lines voided on the shift's orders (a cancelled order's too, as
+	the voids and discounts report lists them) and its orders cancelled (D-312)."""
+	if not names:
+		return {}
+	out = {}
+	for r in frappe.db.sql(
+		"""select o.resto_shift as shift,
+			sum(ifnull((select sum(oi.amount) from `tabResto Order Item` oi
+				where oi.parent = o.name and oi.kitchen_status = 'Void'), 0)) as voided,
+			sum(case when o.status = 'Cancelled' then 1 else 0 end) as cancelled
+		from `tabResto Order` o
+		where o.resto_shift in %(names)s
+		group by o.resto_shift""",
+		{"names": tuple(names)},
+		as_dict=True,
+	):
+		out[r.shift] = {"voided": flt(r.voided), "cancelled": cint(r.cancelled)}
+	return out
+
+
 def cash_figures(shift_rows):
 	"""{shift: (expected, counted, difference)} of the cash modes: an open shift's expected cash
 	now, a closed one's as counted at the close."""
@@ -93,6 +114,7 @@ def by_shift(filters):
 	paid = paid_by_mode(bills)
 	labels = shift_labels(names)
 	cash = cash_figures(rows)
+	voids = shift_voids(names)
 	per = {n: frappe._dict(bills=0, returns=0, orders=set(), net_sales=0, discount=0, collected=0, paid={}) for n in names}
 	modes = {}
 	for b in bills:
@@ -127,6 +149,8 @@ def by_shift(filters):
 				"discount": p.discount,
 				"collected": p.collected,
 				**{mode_field(m): flt(p.paid.get(m)) for m in modes},
+				"voided_amount": voids.get(s.name, {}).get("voided", 0),
+				"cancelled_orders": voids.get(s.name, {}).get("cancelled", 0),
 				"expected_cash": expected,
 				"counted_cash": counted,
 				"cash_difference": difference,
@@ -146,6 +170,8 @@ def by_shift(filters):
 		{"fieldname": "discount", "label": _("Discounts"), "fieldtype": "Currency", "width": 100},
 		{"fieldname": "collected", "label": _("Total Collected"), "fieldtype": "Currency", "width": 120},
 		*({"fieldname": mode_field(m), "label": _(m), "fieldtype": "Currency", "width": 110} for m in modes),
+		{"fieldname": "voided_amount", "label": _("Voided Amount"), "fieldtype": "Currency", "width": 110},
+		{"fieldname": "cancelled_orders", "label": _("Cancelled Orders"), "fieldtype": "Int", "width": 100},
 		{"fieldname": "expected_cash", "label": _("Expected Cash", context="Resto Shifts Register"), "fieldtype": "Currency", "width": 120},
 		{"fieldname": "counted_cash", "label": _("Counted Cash", context="Resto Shifts Register"), "fieldtype": "Currency", "width": 120},
 		{"fieldname": "cash_difference", "label": _("Over / Short", context="Resto Shifts Register"), "fieldtype": "Currency", "width": 110},
@@ -163,7 +189,7 @@ def by_shift(filters):
 		},
 	]
 	if data:
-		data.append(total_row(data, "label", ["bills", "returns", "orders", "net_sales", "discount", "collected", "expected_cash", "cash_difference", *(mode_field(m) for m in modes)]))
+		data.append(total_row(data, "label", ["bills", "returns", "orders", "net_sales", "discount", "collected", "voided_amount", "cancelled_orders", "expected_cash", "cash_difference", *(mode_field(m) for m in modes)]))
 	return columns, data, None, None, summary
 
 

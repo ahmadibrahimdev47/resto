@@ -14,7 +14,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import approval
+from resto.resto import approval, sources
 from resto.resto.utils import CASHIER, MANAGER, get_settings, has_role, publish, require_role
 
 ACCOUNTS_PRECISION = 2
@@ -177,10 +177,11 @@ def compute(shift):
 		received[p.mode_of_payment] += flt(p.received_amount)
 		debts_in[p.mode_of_payment] = debts_in.get(p.mode_of_payment, 0) + flt(p.received_amount)
 
+	# Paid from a source the shift does not count (D-310): kept on its list, not in its figures.
 	expenses = [
 		e
 		for e in shift.expenses
-		if e.journal_entry and frappe.db.get_value("Journal Entry", e.journal_entry, "docstatus") == 1
+		if e.mode_of_payment and e.journal_entry and frappe.db.get_value("Journal Entry", e.journal_entry, "docstatus") == 1
 	]
 	spent = {m: 0.0 for m in modes}
 	for e in expenses:
@@ -191,7 +192,7 @@ def compute(shift):
 			opening[e.mode_of_payment] = received[e.mode_of_payment] = change[e.mode_of_payment] = 0
 
 	# Cash purchases from the drawer (D-225): paid Purchase Invoices still in force.
-	purchases = _live_purchases(shift)
+	purchases = [p for p in _live_purchases(shift) if p.mode_of_payment]
 	bought = {m: 0.0 for m in modes}
 	for p in purchases:
 		bought.setdefault(p.mode_of_payment, 0.0)
@@ -203,7 +204,7 @@ def compute(shift):
 	# Salary advances paid to workers from the drawer (D-237): owed by them, not spent.
 	from resto.resto import staff_advance
 
-	advances = staff_advance.live(shift)
+	advances = [a for a in staff_advance.live(shift) if a.mode_of_payment]
 	advanced = {m: 0.0 for m in modes}
 	for a in advances:
 		advanced.setdefault(a.mode_of_payment, 0.0)
@@ -744,6 +745,7 @@ def expense_accounts():
 	return {
 		"accounts": _expense_accounts(shift.company),
 		"modes": _cash_modes(shift),
+		"sources": sources.public(shift, sources.OUT),
 		"receipt_required": cint(settings.drawer_expense_receipt),
 		# What is left of the cap this shift (None: no cap; a manager has none).
 		"cap_left": None if not cap or has_role() else max(flt(cap - spent, ACCOUNTS_PRECISION), 0),
@@ -769,11 +771,12 @@ def _expense_accounts(company):
 
 def _spent(shift):
 	"""Paid out of the drawer so far in this shift (entries still in force)."""
-	names = [e.journal_entry for e in shift.expenses if e.journal_entry]
+	# Equipment bought (D-311) is not an expense: the manager approves it, the cap is for expenses.
+	names = [e.journal_entry for e in shift.expenses if e.journal_entry and not cint(e.get("is_asset"))]
 	if not names:
 		return 0
 	live = set(frappe.get_all("Journal Entry", filters={"name": ("in", names), "docstatus": 1}, pluck="name"))
-	return flt(sum(flt(e.amount) for e in shift.expenses if e.journal_entry in live), ACCOUNTS_PRECISION)
+	return flt(sum(flt(e.amount) for e in shift.expenses if e.journal_entry in live and not cint(e.get("is_asset"))), ACCOUNTS_PRECISION)
 
 
 def _receipt_file(file_url):
@@ -810,10 +813,11 @@ def _cash_modes(shift):
 
 
 @frappe.whitelist(methods=["POST"])
-def add_expense(mode_of_payment, expense_account, amount, remarks=None, request_id=None, receipt=None):
-	"""Money paid out of the drawer: a Journal Entry from the payment method's account to the
-	expense account, counted by the shift (its expected amount goes down). Only the accounts allowed
-	in Resto Settings, up to the cap per shift, with the receipt attached when required (D-205)."""
+def add_expense(mode_of_payment=None, expense_account=None, amount=None, remarks=None, request_id=None, receipt=None, source=None):
+	"""Money paid out for an expense: a Journal Entry from the source's account (the drawer's cash
+	method, or another payment source, D-310) to the expense account. From the drawer the shift's
+	expected amount goes down. Only the accounts allowed in Resto Settings, up to the cap per shift,
+	with the receipt attached when required (D-205)."""
 	require_role(CASHIER)
 	shift = _own_shift(lock=True)
 	if request_id:
@@ -824,8 +828,7 @@ def add_expense(mode_of_payment, expense_account, amount, remarks=None, request_
 	amount = flt(amount, ACCOUNTS_PRECISION)
 	if amount <= 0:
 		frappe.throw(_("The expense amount must be more than zero"))
-	if mode_of_payment not in _cash_modes(shift):
-		frappe.throw(_("Payment method {0} is not a cash method of this shift").format(frappe.bold(mode_of_payment)))
+	src = sources.resolve(shift, sources.OUT, source, mode_of_payment)
 	acc = frappe.db.get_value(
 		"Account", expense_account, ["company", "root_type", "is_group", "disabled", "account_type"], as_dict=True
 	)
@@ -855,14 +858,7 @@ def add_expense(mode_of_payment, expense_account, amount, remarks=None, request_
 					frappe.format(cap, "Currency"), frappe.format(max(left, 0), "Currency")
 				)
 			)
-	row = next(r for r in compute(shift)["rows"] if r["mode_of_payment"] == mode_of_payment)
-	if amount > row["expected_amount"] + 0.005:
-		if _blind():
-			# Counting blind: the cashier is not told what the drawer should hold.
-			frappe.throw(_("The drawer does not hold that much for {0}").format(mode_of_payment))
-		frappe.throw(
-			_("Only {0} should be in the drawer for {1}").format(frappe.format(row["expected_amount"], "Currency"), mode_of_payment)
-		)
+	_check_drawer(shift, src, amount)
 	cost_center = _cost_center(shift)
 	je = frappe.new_doc("Journal Entry")
 	je.update(
@@ -872,12 +868,14 @@ def add_expense(mode_of_payment, expense_account, amount, remarks=None, request_
 			"posting_date": frappe.utils.nowdate(),
 		}
 	)
-	_set_remark(je, _("Drawer expense, shift {0}: {1}").format(shift.name, remarks.strip()))
-	je.append("accounts", {"account": expense_account, "debit_in_account_currency": amount, "cost_center": cost_center})
-	je.append(
-		"accounts",
-		{"account": _mode_account(mode_of_payment, shift.company), "credit_in_account_currency": amount, "cost_center": cost_center},
+	_set_remark(
+		je,
+		_("Drawer expense, shift {0}: {1}").format(shift.name, remarks.strip())
+		if src.drawer
+		else _("Expense paid from {0}, shift {1}: {2}").format(src.label, shift.name, remarks.strip()),
 	)
+	je.append("accounts", {"account": expense_account, "debit_in_account_currency": amount, "cost_center": cost_center})
+	je.append("accounts", {"account": src.account, "credit_in_account_currency": amount, "cost_center": cost_center})
 	je.flags.ignore_permissions = True
 	je.insert()
 	je.submit()
@@ -887,7 +885,7 @@ def add_expense(mode_of_payment, expense_account, amount, remarks=None, request_
 	shift.append(
 		"expenses",
 		{
-			"mode_of_payment": mode_of_payment,
+			**sources.row_fields(src),
 			"expense_account": expense_account,
 			"amount": amount,
 			"remarks": remarks.strip(),
@@ -900,6 +898,108 @@ def add_expense(mode_of_payment, expense_account, amount, remarks=None, request_
 	shift.flags.resto_shift = True
 	shift.save(ignore_permissions=True)
 	return je.name
+
+
+# --------------------------------------------------------------------------- assets and equipment (D-311)
+
+
+def asset_accounts(company):
+	"""The fixed asset accounts equipment bought may go to: the list in Resto Settings, or else every
+	fixed asset account of the company."""
+	allowed = [r.account for r in get_settings().get("asset_accounts") or [] if r.account]
+	filters = {"company": company, "account_type": "Fixed Asset", "is_group": 0, "disabled": 0}
+	if allowed:
+		filters["name"] = ("in", allowed)
+	return frappe.get_all("Account", filters=filters, fields=["name", "account_name"], order_by="lft")
+
+
+def _asset_purchase_on():
+	if not cint(get_settings().get("asset_purchase")):
+		frappe.throw(_("Asset or equipment purchase from the shift menu is off in Resto Settings"))
+
+
+@frappe.whitelist()
+def asset_data():
+	"""What the floor's asset or equipment purchase dialog needs."""
+	require_role(CASHIER)
+	_asset_purchase_on()
+	shift = _own_shift()
+	return {
+		"accounts": asset_accounts(shift.company),
+		"sources": sources.public(shift, sources.OUT),
+		"needs_pin": approval.pin_needed(),
+		"receipt_required": cint(get_settings().drawer_expense_receipt),
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def asset_purchase(asset_account, amount, source, remarks=None, receipt=None, request_id=None, approver=None, pin=None):
+	"""Equipment or another fixed asset bought (D-311): a Journal Entry into the chosen fixed asset
+	account, paid from the source. Nothing enters the stock, and no Asset document or depreciation is
+	made (a site that keeps them uses ERPNext's own Asset). A manager approves it; the shift keeps it
+	on its list of money paid out, marked as an asset."""
+	require_role(CASHIER)
+	_asset_purchase_on()
+	shift = _own_shift(lock=True)
+	if request_id:
+		done = next((e for e in shift.expenses if e.request_id == request_id), None)
+		if done:
+			return done.journal_entry
+	amount = flt(amount, ACCOUNTS_PRECISION)
+	if amount <= 0:
+		frappe.throw(_("The amount must be more than zero"))
+	src = sources.resolve(shift, sources.OUT, source)
+	if asset_account not in {a.name for a in asset_accounts(shift.company)}:
+		frappe.throw(_("{0} is not one of the asset accounts (Resto Settings)").format(frappe.bold(asset_account or "")))
+	remarks = (remarks or "").strip()
+	if not remarks:
+		frappe.throw(_("Write what was bought"))
+	if cint(get_settings().drawer_expense_receipt) and not receipt:
+		frappe.throw(_("Attach the receipt of this purchase"))
+	receipt_file = _receipt_file(receipt) if receipt else None
+	_check_drawer(shift, src, amount)
+	approved_by = approval.approve("asset_purchase", shift.name, amount, approver, pin, details=remarks)
+	cost_center = _cost_center(shift)
+	je = frappe.new_doc("Journal Entry")
+	je.update({"voucher_type": "Journal Entry", "company": shift.company, "posting_date": frappe.utils.nowdate()})
+	_set_remark(je, _("Asset or equipment bought, paid from {0}, shift {1}: {2}").format(src.label, shift.name, remarks))
+	je.append("accounts", {"account": asset_account, "debit_in_account_currency": amount, "cost_center": cost_center})
+	je.append("accounts", {"account": src.account, "credit_in_account_currency": amount, "cost_center": cost_center})
+	je.flags.ignore_permissions = True
+	je.insert()
+	je.submit()
+	if receipt_file:
+		frappe.db.set_value("File", receipt_file, {"attached_to_doctype": "Journal Entry", "attached_to_name": je.name})
+	shift.append(
+		"expenses",
+		{
+			**sources.row_fields(src),
+			"expense_account": asset_account,
+			"is_asset": 1,
+			"amount": amount,
+			"remarks": remarks + (f" ({approved_by})" if approved_by and approved_by != frappe.session.user else ""),
+			"journal_entry": je.name,
+			"receipt": receipt or None,
+			"currency": shift.currency,
+			"request_id": request_id,
+		},
+	)
+	shift.flags.resto_shift = True
+	shift.save(ignore_permissions=True)
+	return je.name
+
+
+def _check_drawer(shift, src, amount):
+	"""Paid from the drawer: never more than it should hold. Another source is the owner's to watch."""
+	if not src.drawer:
+		return
+	mode = src.mode_of_payment
+	row = next((r for r in compute(shift)["rows"] if r["mode_of_payment"] == mode), None)
+	if not row or amount > row["expected_amount"] + 0.005:
+		if _blind() or not row:
+			# Counting blind: the cashier is not told what the drawer should hold.
+			frappe.throw(_("The drawer does not hold that much for {0}").format(mode))
+		frappe.throw(_("Only {0} should be in the drawer for {1}").format(frappe.format(row["expected_amount"], "Currency"), mode))
 
 
 # --------------------------------------------------------------------------- cash purchases (D-225)
@@ -1024,9 +1124,10 @@ def _up(value):
 	return math.ceil(flt(value) * 100 - 1e-6) / 100
 
 
-def _purchase_invoice(shift, rows, total, mode_of_payment, supplier, warehouse, remarks):
+def _purchase_invoice(shift, rows, total, src, supplier, warehouse, remarks):
 	"""A paid Purchase Invoice that takes the items into the kitchen at what was paid and pays it
-	from the drawer's cash account: Dr stock, Cr cash, nothing owed to the supplier."""
+	from the source's account (the drawer's cash, or another source): Dr stock, Cr cash, nothing owed
+	to the supplier."""
 	cost_center = _cost_center(shift)
 	pi = frappe.new_doc("Purchase Invoice")
 	pi.flags.ignore_permissions = True
@@ -1040,12 +1141,17 @@ def _purchase_invoice(shift, rows, total, mode_of_payment, supplier, warehouse, 
 			"update_stock": 1,
 			"set_warehouse": warehouse,
 			"is_paid": 1,
-			"mode_of_payment": mode_of_payment,
-			"cash_bank_account": _mode_account(mode_of_payment, shift.company),
+			"mode_of_payment": src.mode_of_payment,
+			"cash_bank_account": src.account,
 			"cost_center": cost_center,
 			"ignore_pricing_rule": 1,
 			"disable_rounded_total": 1,
-			"remarks": _("Cash purchase from the drawer, shift {0}").format(shift.name) + (f": {remarks}" if remarks else ""),
+			"remarks": (
+				_("Cash purchase from the drawer, shift {0}").format(shift.name)
+				if src.drawer
+				else _("Purchase paid from {0}, shift {1}").format(src.label, shift.name)
+			)
+			+ (f": {remarks}" if remarks else ""),
 		}
 	)
 	for r in rows:
@@ -1106,18 +1212,19 @@ def purchase_data():
 	cap = flt(settings.get("drawer_purchase_cap"))
 	return {
 		"modes": _cash_modes(shift),
+		"sources": sources.public(shift, sources.OUT),
 		"suppliers": frappe.get_all(
 			"Supplier", filters={"disabled": 0}, fields=["name", "supplier_name"], order_by="supplier_name", limit=500
 		),
 		"cash_supplier": settings.get("cash_supplier"),
 		"warehouse": settings.kitchen_warehouse,
 		# Above it a manager approves (None: never, or the user is a manager).
-		"approval_above": None if not cap or has_role() else cap,
+		"approval_above": cap if cap and approval.pin_needed() else None,
 	}
 
 
 @frappe.whitelist(methods=["POST"])
-def cash_purchase(items, mode_of_payment, supplier=None, receipt=None, remarks=None, request_id=None, approver=None, pin=None):
+def cash_purchase(items, mode_of_payment=None, supplier=None, receipt=None, remarks=None, request_id=None, approver=None, pin=None, source=None):
 	"""Food or other stock bought for cash out of the drawer (D-225): a paid Purchase Invoice with
 	the items received into the kitchen at what was paid, paid from the shift's cash method. The
 	shift's expected cash goes down by it, and its close lists it apart from the drawer expenses. Above
@@ -1133,8 +1240,7 @@ def cash_purchase(items, mode_of_payment, supplier=None, receipt=None, remarks=N
 	warehouse = settings.kitchen_warehouse
 	if not warehouse:
 		frappe.throw(_("Set the Kitchen Warehouse in Resto Settings"))
-	if mode_of_payment not in _cash_modes(shift):
-		frappe.throw(_("Payment method {0} is not a cash method of this shift").format(frappe.bold(mode_of_payment)))
+	src = sources.resolve(shift, sources.OUT, source, mode_of_payment)
 	rows = _purchase_items(items)
 	total = flt(sum(r.amount for r in rows), ACCOUNTS_PRECISION)
 	if supplier:
@@ -1144,18 +1250,12 @@ def cash_purchase(items, mode_of_payment, supplier=None, receipt=None, remarks=N
 		supplier = _cash_supplier()
 	remarks = (remarks or "").strip()
 	receipt_file = _receipt_file(receipt) if receipt else None
-	row = next((r for r in compute(shift)["rows"] if r["mode_of_payment"] == mode_of_payment), None)
-	if not row or total > row["expected_amount"] + 0.005:
-		if _blind() or not row:
-			frappe.throw(_("The drawer does not hold that much for {0}").format(mode_of_payment))
-		frappe.throw(
-			_("Only {0} should be in the drawer for {1}").format(frappe.format(row["expected_amount"], "Currency"), mode_of_payment)
-		)
+	_check_drawer(shift, src, total)
 	items_text = ", ".join(f"{frappe.format(r.qty, 'Float')} {_(r.stock_uom)} {r.item_name}" for r in rows)
 	approved_by = None
 	cap = flt(settings.get("drawer_purchase_cap"))
 	unusual = _unusual(rows, warehouse)
-	if unusual and not has_role() and not (approver and pin):
+	if unusual and approval.pin_needed() and not (approver and pin):
 		# Said plainly first: most often the quantity is not in the stock unit.
 		frappe.throw(
 			_("Check the quantities are in the stock unit: {0}. If the prices are right, a manager approves.").format("; ".join(unusual)),
@@ -1163,14 +1263,14 @@ def cash_purchase(items, mode_of_payment, supplier=None, receipt=None, remarks=N
 		)
 	if (cap and total > cap + 0.005) or unusual:
 		approved_by = approval.approve("cash_purchase", shift.name, total, approver, pin, details="; ".join([items_text, *unusual]))
-	pi = _purchase_invoice(shift, rows, total, mode_of_payment, supplier, warehouse, remarks)
+	pi = _purchase_invoice(shift, rows, total, src, supplier, warehouse, remarks)
 	if receipt_file:
 		# On the invoice itself, where the accountant looks for it.
 		frappe.db.set_value("File", receipt_file, {"attached_to_doctype": "Purchase Invoice", "attached_to_name": pi.name})
 	shift.append(
 		"purchases",
 		{
-			"mode_of_payment": mode_of_payment,
+			**sources.row_fields(src),
 			"supplier": supplier,
 			"amount": total,
 			"items_text": items_text,
@@ -1190,7 +1290,7 @@ def cash_purchase(items, mode_of_payment, supplier=None, receipt=None, remarks=N
 def link_payment_entry(doc, method=None):
 	"""Payment Entry before_submit: money a customer pays to a cashier who has an open shift (a debt
 	left on account, D-202) is in that cashier's drawer, so the shift counts it."""
-	if doc.get("resto_shift") or doc.payment_type != "Receive" or doc.party_type != "Customer" or not doc.mode_of_payment:
+	if doc.get("resto_shift") or doc.flags.resto_no_shift or doc.payment_type != "Receive" or doc.party_type != "Customer" or not doc.mode_of_payment:
 		return
 	if not doc.meta.has_field("resto_shift"):
 		return
@@ -1246,24 +1346,27 @@ def customer_debt(customer):
 		"total": flt(sum(flt(d.outstanding_amount) for d in debts), ACCOUNTS_PRECISION),
 		"invoices": [{"name": d.name, "posting_date": d.posting_date, "outstanding_amount": flt(d.outstanding_amount)} for d in debts],
 		"modes": [p.mode_of_payment for p in shift.payments],
+		"sources": sources.public(shift, sources.IN),
 	}
 
 
 @frappe.whitelist(methods=["POST"])
-def collect_debt(customer, amount, mode_of_payment, request_id=None):
-	"""A customer pays (part of) what they owe to the cashier: a Payment Entry against their unpaid
-	bills, oldest first, linked to the cashier's shift (its drawer holds the money)."""
+def collect_debt(customer, amount, mode_of_payment=None, request_id=None, source=None):
+	"""A customer pays (part of) what is left owed on their bills on account: a Payment Entry against
+	their unpaid bills, oldest first, received into the source. Into the drawer (a payment method of
+	the shift) it is linked to the cashier's shift; into another source (D-310) it is not counted by it."""
 	require_role(CASHIER)
 	shift = _own_shift(lock=True)
 	if request_id:
-		done = frappe.db.get_value("Payment Entry", {"resto_shift": shift.name, "reference_no": request_id, "docstatus": 1}, "name")
+		done = frappe.db.get_value(
+			"Payment Entry", {"party_type": "Customer", "party": customer, "reference_no": request_id, "docstatus": 1}, "name"
+		)
 		if done:
 			return done
 	amount = flt(amount, ACCOUNTS_PRECISION)
 	if amount <= 0:
 		frappe.throw(_("The amount must be more than zero"))
-	if mode_of_payment not in [p.mode_of_payment for p in shift.payments]:
-		frappe.throw(_("Payment method {0} is not in this shift").format(frappe.bold(mode_of_payment)))
+	src = sources.resolve(shift, sources.IN, source, mode_of_payment)
 	# The customer's bills, locked: two collections of the same debt never both go through.
 	debts = _open_debts(customer, shift.company)
 	if debts:
@@ -1278,7 +1381,7 @@ def collect_debt(customer, amount, mode_of_payment, request_id=None):
 	from erpnext.accounts.party import get_party_account
 
 	party_account = get_party_account("Customer", customer, shift.company)
-	cash_account = _mode_account(mode_of_payment, shift.company)
+	cash_account = src.account
 	acc = lambda name: frappe.db.get_value("Account", name, ["account_currency", "account_type"], as_dict=True)  # noqa: E731
 	frm, to = acc(party_account), acc(cash_account)
 	pe = frappe.new_doc("Payment Entry")
@@ -1287,7 +1390,7 @@ def collect_debt(customer, amount, mode_of_payment, request_id=None):
 			"payment_type": "Receive",
 			"company": shift.company,
 			"posting_date": frappe.utils.nowdate(),
-			"mode_of_payment": mode_of_payment,
+			"mode_of_payment": src.mode_of_payment,
 			"party_type": "Customer",
 			"party": customer,
 			"party_account": party_account,
@@ -1304,10 +1407,14 @@ def collect_debt(customer, amount, mode_of_payment, request_id=None):
 			"target_exchange_rate": 1,
 			"reference_no": request_id or shift.name,
 			"reference_date": frappe.utils.nowdate(),
-			"remarks": _("Debt collected in shift {0}").format(shift.name),
-			"resto_shift": shift.name,
+			"remarks": _("Debt collected in shift {0}").format(shift.name)
+			if src.drawer
+			else _("Debt collected into {0}, shift {1}").format(src.label, shift.name),
+			"resto_shift": shift.name if src.drawer else None,
 		}
 	)
+	# Not counted by the shift: the hook below must not link it either.
+	pe.flags.resto_no_shift = not src.drawer
 	left = amount
 	for d in debts:
 		if left <= 0.005:

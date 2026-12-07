@@ -95,7 +95,14 @@ class RestoToday {
 				group(__("Purchases and Expenses", null, "Resto Today"), [
 					card("purchases", __("Purchases (before Taxes)"), d.purchases, cur(d.purchases.value)),
 					card("drawer_purchases", __("Paid from the Drawer"), d.drawer_purchases, cur(d.drawer_purchases.value)),
-					card("expenses", __("Drawer Expenses", null, "Resto Today"), d.expenses, cur(d.expenses.value)),
+					card("expenses", __("Shift Expenses", null, "Resto Today"), d.expenses, cur(d.expenses.value)),
+				]),
+				// Looked at after the fact, above all when the PIN or the reasons are off (D-312).
+				group(__("Voids, Cancellations and Discounts", null, "Resto Today"), [
+					card("voided", __("Voided Items"), d.voided, d.voided && `${cur(d.voided.value)} · ${d.voided.count}`, d.voided && d.voided.count ? "rt-warn" : ""),
+					card("cancelled_orders", __("Cancelled Orders"), d.cancelled_orders, d.cancelled_orders && d.cancelled_orders.value, d.cancelled_orders && d.cancelled_orders.value ? "rt-warn" : ""),
+					card("cancelled_bills", __("Cancelled Invoices"), d.cancelled_bills, d.cancelled_bills && d.cancelled_bills.value, d.cancelled_bills && d.cancelled_bills.value ? "rt-alert" : ""),
+					card("discount_review", __("Discounts"), d.discount, cur(d.discount.value)),
 				]),
 				group(__("Now", null, "Resto Today"), [
 					card("open_tables", __("Tables Taken", null, "Resto Today"), d.open_tables, d.open_tables.value),

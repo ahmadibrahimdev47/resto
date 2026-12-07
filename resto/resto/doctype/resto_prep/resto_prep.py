@@ -19,7 +19,8 @@ class RestoPrep(Document):
 			if wh and frappe.db.get_value("Warehouse", wh, "company") != self.company:
 				frappe.throw(_("Warehouse {0} does not belong to company {1}").format(frappe.bold(wh), self.company))
 		if self.warehouse and self.warehouse == self.source_warehouse:
-			frappe.throw(_("Main Store and Kitchen Warehouse must be different"))
+			# One store (D-313): the kitchen holds everything, there is nothing to bring from elsewhere.
+			self.source_warehouse = None
 
 		seen = set()
 		for row in self.items:
@@ -111,6 +112,8 @@ class RestoPrep(Document):
 	def make_raw_material_transfer(self):
 		"""Draft Material Transfer (main store -> kitchen) for raw materials the prep still needs."""
 		self.check_permission("write")
+		if self.warehouse and not self.source_warehouse:
+			frappe.throw(_("The kitchen is the only store: there is nothing to transfer"))
 		if not self.source_warehouse or not self.warehouse:
 			frappe.throw(_("Set the Main Store and the Kitchen Warehouse first"))
 		needed = {}

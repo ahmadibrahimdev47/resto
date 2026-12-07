@@ -103,11 +103,31 @@ function sys_round(value, places, method) {
 	return out / m;
 }
 
+// The payment sources a shift button offers (D-310): the drawer, the main safe, a wallet and the like.
+function source_field(sources, label) {
+	return {
+		fieldname: "source",
+		fieldtype: "Select",
+		label,
+		reqd: 1,
+		options: sources.map((x) => ({ value: x.key, label: x.label })),
+		default: (sources[0] || {}).key,
+	};
+}
+
+function source_label(sources, key) {
+	return (sources.find((x) => x.key === key) || {}).label || key;
+}
+
+// What a shift button is called and what it does (D-310): one line under each in the menu.
+const SM = (text) => __(text, null, "Resto Shift Menu");
+
 // A manager's approval for what a waiter or cashier cannot do alone (D-204): a manager on this
 // screen needs none ({}); otherwise the manager chooses their name and types their PIN here. The
 // server checks it inside the action itself, for that action and amount only. null: not given.
 function ask_approval(floor, what) {
-	if (floor.roles.manager) return Promise.resolve({});
+	// A manager needs none; nor anyone when Resto Settings asks for no PIN (D-312: logged on the server).
+	if (floor.roles.manager || floor.pin_required === 0) return Promise.resolve({});
 	return new Promise(async (resolve) => {
 		const list = await frappe.xcall("resto.resto.approval.approvers");
 		if (!list.length) {
@@ -1556,15 +1576,32 @@ class RestoFloor {
 		const s = this.floor.shift || {};
 		if (!s.shift) return this.open_shift();
 		this.menu_dialog(__("Shift", null, "Resto"), [
-			[__("Staff Meal", null, "Resto"), () => this.new_staff_meal()],
-			[__("Collect Debt"), () => this.collect_debt()],
-			[__("Drawer Expense"), () => this.drawer_expense()],
-			[__("Cash Purchase"), () => this.cash_purchase()],
-			[__("Staff Advance from the Drawer"), () => this.staff_advance()],
-			[__("Cash In to the Drawer"), () => this.cash_in()],
-			[__("Cash Drop to the Main Safe"), () => this.cash_drop()],
-			[__("Close Shift"), () => this.close_shift()],
+			...this.shift_actions(),
+			this.drop_action(),
+			[__("Close Shift"), () => this.close_shift(), "", SM("Count the drawer, close the shift and print its report.")],
 		]);
+	}
+
+	// The shift's money buttons (D-310): each says what it does and which balance it moves.
+	shift_actions() {
+		const acts = [
+			[__("Staff Meal", null, "Resto"), () => this.new_staff_meal(), "", SM("A meal for a worker: taken from the stock at cost; no money moves.")],
+			[SM("Collect from a Customer"), () => this.collect_debt(), "", SM("A customer pays what is left on a bill on account; it goes into the place you choose.")],
+			[SM("Expense"), () => this.drawer_expense(), "", SM("Something that is not stock (gas, repairs and the like); taken from the source you choose.")],
+			[SM("Buy Goods"), () => this.cash_purchase(), "", SM("Adds the items to the stock; paid from the source you choose.")],
+		];
+		if (this.floor.asset_purchase) {
+			acts.push([SM("Buy an Asset or Equipment"), () => this.asset_purchase(), "", SM("Added to an asset account (devices, furniture), not to the stock; paid from the source you choose.")]);
+		}
+		acts.push(
+			[SM("Staff Advance"), () => this.staff_advance(), "", SM("Owed by the worker until it is taken off their salary; paid from the source you choose.")],
+			[SM("Transfer into the Drawer"), () => this.cash_in(), "", SM("Money brought into the drawer from another place, or an advance paid back: the drawer's balance goes up.")]
+		);
+		return acts;
+	}
+
+	drop_action() {
+		return [SM("Transfer from the Drawer"), () => this.cash_drop(), "", SM("Money taken from the drawer to another place (the main safe and the like): the drawer's balance goes down.")];
 	}
 
 	// The user button's menu (D-214), in two columns (D-266): the drawer's money on one side, the
@@ -1578,17 +1615,10 @@ class RestoFloor {
 		if (r.cashier || r.manager) {
 			views.push([__("Invoices", null, "Resto"), () => this.invoices()]);
 			if (s.shift) {
-				drawer.push(
-					[__("Staff Meal", null, "Resto"), () => this.new_staff_meal()],
-					[__("Collect Debt"), () => this.collect_debt()],
-					[__("Drawer Expense"), () => this.drawer_expense()],
-					[__("Cash Purchase"), () => this.cash_purchase()],
-					[__("Staff Advance from the Drawer"), () => this.staff_advance()],
-					[__("Cash In to the Drawer"), () => this.cash_in()]
-				);
+				drawer.push(...this.shift_actions());
 			}
 			// Also right after the close: the counted cash taken to the safe (D-245).
-			drawer.push([__("Cash Drop to the Main Safe"), () => this.cash_drop()]);
+			drawer.push(this.drop_action());
 		}
 		views.push([__("Kitchen Display"), () => frappe.set_route("resto-kitchen")]);
 		if (r.cashier || r.manager) {
@@ -1622,7 +1652,14 @@ class RestoFloor {
 		const d = new frappe.ui.Dialog({ title, size: two ? "large" : undefined, fields: [{ fieldname: "html", fieldtype: "HTML" }] });
 		d.$wrapper.on("hidden.bs.modal", () => setTimeout(() => d.$wrapper.remove(), 0));
 		let n = 0;
-		const btns = (list) => list.map((a) => `<button class="rf-btn rf-menu-btn ${a[2] || ""}" data-i="${n++}">${a[0]}</button>`).join("");
+		const btns = (list) =>
+			list
+				.map((a) =>
+					a[3]
+						? `<button class="rf-btn rf-menu-btn rf-menu-two ${a[2] || ""}" data-i="${n++}"><span>${a[0]}</span><small>${esc(a[3])}</small></button>`
+						: `<button class="rf-btn rf-menu-btn ${a[2] || ""}" data-i="${n++}">${a[0]}</button>`
+				)
+				.join("");
 		const body = cols.map((c) => `<div class="rf-menu-list">${btns(c)}</div>`).join("");
 		const foot = grouped && (acts.foot || []).length ? `<div class="rf-menu-foot">${btns(acts.foot)}</div>` : "";
 		d.fields_dict.html.$wrapper.html(`<div class="rf-root rf-mdlg">${two ? `<div class="rf-menu-cols">${body}</div>` : body}${foot}</div>`);
@@ -1878,20 +1915,20 @@ class RestoFloor {
 	// expected amount goes down by it.
 	async drawer_expense() {
 		const data = await frappe.xcall("resto.resto.shift.expense_accounts");
-		if (!data.modes.length) return frappe.msgprint(__("This shift has no cash payment method"));
+		if (!data.sources.length) return frappe.msgprint(__("This shift has no cash payment method"));
 		// One id per dialog: a retried click after a lost answer gives the same entry.
 		const request_id = frappe.utils.get_random(20);
 		const d = new frappe.ui.Dialog({
-			title: __("Drawer Expense"),
+			title: SM("Expense"),
 			fields: [
-				{ fieldname: "mode_of_payment", fieldtype: "Select", label: __("Paid From"), options: data.modes.join("\n"), default: data.modes[0], reqd: 1 },
+				source_field(data.sources, __("Paid From")),
 				{
 					fieldname: "expense_account",
 					fieldtype: "Select",
 					label: __("Expense Account"),
 					options: [{ value: "", label: "" }, ...data.accounts.map((a) => ({ value: a.name, label: a.account_name }))],
 					reqd: 1,
-					description: __("Food and other stock bought for cash is a Cash Purchase, so it enters the stock."),
+					description: SM("Food and other stock is recorded with Buy Goods, so it enters the stock."),
 				},
 				{
 					fieldname: "amount",
@@ -1907,9 +1944,9 @@ class RestoFloor {
 			primary_action: async (v) => {
 				const account = (data.accounts.find((a) => a.name === v.expense_account) || {}).account_name || v.expense_account;
 				const sure = await confirm_post([
-					`<p>${__("{0} will be paid from the drawer «{1}» to {2}, for: {3}.", [
+					`<p>${__("{0} will be paid from «{1}» to {2}, for: {3}.", [
 						`<b>${money(v.amount)}</b>`,
-						esc(v.mode_of_payment),
+						esc(source_label(data.sources, v.source)),
 						`<b>${esc(account)}</b>`,
 						esc(v.remarks),
 					])}</p>`,
@@ -1929,18 +1966,18 @@ class RestoFloor {
 	// receives it into the kitchen at what was paid; the shift's expected cash goes down by it.
 	async cash_purchase() {
 		const data = await frappe.xcall("resto.resto.shift.purchase_data");
-		if (!data.modes.length) return frappe.msgprint(__("This shift has no cash payment method"));
+		if (!data.sources.length) return frappe.msgprint(__("This shift has no cash payment method"));
 		// One id per dialog: a retried click after a lost answer gives the same purchase.
 		const request_id = frappe.utils.get_random(20);
 		const suppliers = [{ value: "", label: __("Cash Supplier", null, "Resto") }, ...data.suppliers.filter((x) => x.name !== data.cash_supplier).map((x) => ({ value: x.name, label: x.supplier_name || x.name }))];
 		const total = (rows) => (rows || []).reduce((a, r) => a + flt(r.amount), 0);
 		const d = new frappe.ui.Dialog({
-			title: __("Cash Purchase"),
+			title: SM("Buy Goods"),
 			fields: [
 				{
 					fieldname: "note",
 					fieldtype: "HTML",
-					options: `<p class="text-muted">${__("Received into {0} at what was paid, and paid from the drawer.", [esc(data.warehouse || "")])}</p>`,
+					options: `<p class="text-muted">${__("Received into {0} at what was paid, and paid from the source you choose.", [esc(data.warehouse || "")])}</p>`,
 				},
 				{
 					fieldname: "items",
@@ -1975,7 +2012,7 @@ class RestoFloor {
 						{ fieldname: "amount", fieldtype: "Currency", label: __("Amount Paid"), in_list_view: 1, columns: 3, reqd: 1 },
 					],
 				},
-				{ fieldname: "mode_of_payment", fieldtype: "Select", label: __("Paid From"), options: data.modes.join("\n"), default: data.modes[0], reqd: 1 },
+				source_field(data.sources, __("Paid From")),
 				{ fieldname: "supplier", fieldtype: "Select", label: __("Supplier"), options: suppliers, default: "" },
 				{ fieldname: "remarks", fieldtype: "Data", label: __("Remarks") },
 				{ fieldname: "receipt", fieldtype: "Attach", label: __("Receipt") },
@@ -1991,7 +2028,7 @@ class RestoFloor {
 				);
 				const supplier = v.supplier ? (suppliers.find((x) => x.value === v.supplier) || {}).label || v.supplier : "";
 				const sure = await confirm_post([
-					`<p>${__("{0} will be paid from the drawer «{1}» and received into {2}:", [`<b>${money(sum)}</b>`, esc(v.mode_of_payment), `<b>${esc(data.warehouse || "")}</b>`])}</p>`,
+					`<p>${__("{0} will be paid from «{1}» and received into {2}:", [`<b>${money(sum)}</b>`, esc(source_label(data.sources, v.source)), `<b>${esc(data.warehouse || "")}</b>`])}</p>`,
 					`<ul>${items
 						.map((r, i) => `<li>${esc(fmt_stock_qty(r.qty))} ${esc(__(info[i].stock_uom || ""))} ${esc(info[i].item_name || r.item_code)}: ${money(r.amount)}</li>`)
 						.join("")}</ul>`,
@@ -2009,7 +2046,7 @@ class RestoFloor {
 					new Promise((resolve, reject) =>
 						frappe.call({
 							method: "resto.resto.shift.cash_purchase",
-							args: { items: JSON.stringify(items), mode_of_payment: v.mode_of_payment, supplier: v.supplier || null, remarks: v.remarks || null, receipt: v.receipt || null, request_id, ...ok },
+							args: { items: JSON.stringify(items), source: v.source, supplier: v.supplier || null, remarks: v.remarks || null, receipt: v.receipt || null, request_id, ...ok },
 							callback: (r) => resolve(r.message),
 							error: (r) => reject(r || {}),
 						})
@@ -2043,13 +2080,13 @@ class RestoFloor {
 	// off their salary, so not an expense; the shift's expected cash goes down by it.
 	async staff_advance() {
 		const data = await frappe.xcall("resto.resto.staff_advance.advance_data");
-		if (!data.modes.length) return frappe.msgprint(__("This shift has no cash payment method"));
+		if (!data.sources.length) return frappe.msgprint(__("This shift has no cash payment method"));
 		// One id per dialog: a retried click after a lost answer gives the same entry.
 		const request_id = frappe.utils.get_random(20);
 		if (!data.employees.length) return frappe.msgprint(__("No active worker is recorded as an Employee yet: a manager adds them first"));
 		const name_of = (e) => (data.employees.find((x) => x.name === e) || {}).employee_name || e;
 		const d = new frappe.ui.Dialog({
-			title: __("Staff Advance from the Drawer"),
+			title: SM("Staff Advance"),
 			fields: [
 				{
 					fieldname: "employee",
@@ -2058,7 +2095,7 @@ class RestoFloor {
 					reqd: 1,
 					options: [{ value: "", label: "" }, ...data.employees.map((e) => ({ value: e.name, label: e.employee_name || e.name }))],
 				},
-				{ fieldname: "mode_of_payment", fieldtype: "Select", label: __("Paid From"), options: data.modes.join("\n"), default: data.modes[0], reqd: 1 },
+				source_field(data.sources, __("Paid From")),
 				{
 					fieldname: "amount",
 					fieldtype: "Currency",
@@ -2071,7 +2108,7 @@ class RestoFloor {
 			primary_action_label: __("Save and Post"),
 			primary_action: async (v) => {
 				const sure = await confirm_post([
-					`<p>${__("{0} will be paid from the drawer «{1}» as an advance to {2}.", [`<b>${money(v.amount)}</b>`, esc(v.mode_of_payment), `<b>${esc(name_of(v.employee))}</b>`])}</p>`,
+					`<p>${__("{0} will be paid from «{1}» as an advance to {2}.", [`<b>${money(v.amount)}</b>`, esc(source_label(data.sources, v.source)), `<b>${esc(name_of(v.employee))}</b>`])}</p>`,
 					`<p class="text-muted">${__("It is recorded as owed by the worker until it is taken off their salary or paid back; it is not an expense.")}</p>`,
 					v.remarks ? `<p>${esc(v.remarks)}</p>` : "",
 				]);
@@ -2101,9 +2138,9 @@ class RestoFloor {
 	async cash_in() {
 		const data = await frappe.xcall("resto.resto.drawer_cash.cash_in_data");
 		if (!data.modes.length) return frappe.msgprint(__("This shift has no cash payment method"));
-		const reasons = [];
+		// From a payment source (the main safe, a wallet…), an advance paid back, or another allowed account.
+		const reasons = (data.sources || []).map((x) => ({ value: "src:" + x.key, label: x.label }));
 		if (data.workers.length) reasons.push({ value: "Staff Advance Repaid", label: __("Staff Advance Repaid") });
-		if (data.safe) reasons.push({ value: "Change from the Main Safe", label: __("Change from the Main Safe") });
 		if (data.accounts.length) reasons.push({ value: "Other", label: __("Other", null, "Resto") });
 		if (!reasons.length) {
 			return frappe.msgprint(__("Nothing can be put into the drawer yet: no worker owes an advance, and Resto Settings has no Main Safe Account or Drawer Cash In Accounts"));
@@ -2112,9 +2149,9 @@ class RestoFloor {
 		const request_id = frappe.utils.get_random(20);
 		const worker = (e) => data.workers.find((w) => w.employee === e) || {};
 		const d = new frappe.ui.Dialog({
-			title: __("Cash In to the Drawer"),
+			title: SM("Transfer into the Drawer"),
 			fields: [
-				{ fieldname: "reason", fieldtype: "Select", label: __("Reason"), reqd: 1, options: [{ value: "", label: "" }, ...reasons] },
+				{ fieldname: "reason", fieldtype: "Select", label: __("From"), reqd: 1, options: [{ value: "", label: "" }, ...reasons], default: reasons.length === 1 ? reasons[0].value : "" },
 				{
 					fieldname: "employee",
 					fieldtype: "Select",
@@ -2144,8 +2181,8 @@ class RestoFloor {
 				const from =
 					v.reason === "Staff Advance Repaid"
 						? __("paid back by {0} from their advance", [`<b>${esc(w.employee_name)}</b>`])
-						: v.reason === "Change from the Main Safe"
-						? __("from the main safe")
+						: v.reason.startsWith("src:")
+						? __("from {0}", [`<b>${esc(source_label(data.sources, v.reason.slice(4)))}</b>`])
 						: __("from {0}", [`<b>${esc((data.accounts.find((a) => a.name === v.account) || {}).account_name || v.account)}</b>`]);
 				const sure = await confirm_post([
 					`<p>${__("{0} will be put into the drawer «{1}», {2}.", [`<b>${money(v.amount)}</b>`, esc(v.mode_of_payment), from])}</p>`,
@@ -2159,7 +2196,9 @@ class RestoFloor {
 					if (!ok) return;
 				}
 				return this.shift_busy(d, async () => {
-					const je = await frappe.xcall("resto.resto.drawer_cash.add_cash_in", { ...v, request_id, ...ok });
+					// A payment source is the old "change from the main safe" reason, from that source.
+					const args = v.reason.startsWith("src:") ? { ...v, reason: "Change from the Main Safe", source: v.reason.slice(4) } : v;
+					const je = await frappe.xcall("resto.resto.drawer_cash.add_cash_in", { ...args, request_id, ...ok });
 					d.hide();
 					frappe.show_alert({ message: __("Recorded: {0}", [je]), indicator: "green" });
 				});
@@ -2173,12 +2212,12 @@ class RestoFloor {
 	async cash_drop() {
 		const data = await frappe.xcall("resto.resto.drawer_cash.drop_data");
 		if (!data.modes.length) return frappe.msgprint(__("This shift has no cash payment method"));
-		if (!data.safe) return frappe.msgprint(__("Set the Main Safe Account in Resto Settings first"));
+		if (!(data.sources || []).length) return frappe.msgprint(__("Set the Main Safe Account or the Payment Sources in Resto Settings first"));
 		const request_id = frappe.utils.get_random(20);
 		const left = (m) => (data.left || {})[m];
 		const left_text = (m) => (data.after_close ? __("Left of the count: {0}", [money(left(m))]) : "");
 		const d = new frappe.ui.Dialog({
-			title: __("Cash Drop to the Main Safe"),
+			title: SM("Transfer from the Drawer"),
 			fields: [
 				{
 					fieldname: "note_html",
@@ -2199,6 +2238,7 @@ class RestoFloor {
 						if (data.after_close) d.set_df_property("mode_of_payment", "description", left_text(d.get_value("mode_of_payment")));
 					},
 				},
+				source_field(data.sources, __("To")),
 				{ fieldname: "amount", fieldtype: "Currency", label: __("Amount"), reqd: 1 },
 				{ fieldname: "remarks", fieldtype: "Data", label: __("Note") },
 			],
@@ -2208,17 +2248,68 @@ class RestoFloor {
 					return frappe.msgprint(__("Only {0} is left of what was counted for {1}", [money(left(v.mode_of_payment)), esc(v.mode_of_payment)]));
 				}
 				const sure = await confirm_post([
-					`<p>${__("{0} will be taken from the drawer «{1}» to the main safe.", [`<b>${money(v.amount)}</b>`, esc(v.mode_of_payment)])}</p>`,
+					`<p>${__("{0} will be taken from the drawer «{1}» to {2}.", [`<b>${money(v.amount)}</b>`, esc(v.mode_of_payment), `<b>${esc(source_label(data.sources, v.source))}</b>`])}</p>`,
 					v.remarks ? `<p>${esc(v.remarks)}</p>` : "",
 				]);
 				if (!sure) return;
 				let ok = {};
 				if (data.needs_pin) {
-					ok = await ask_approval(this.floor, __("Cash drop of {0} to the main safe", [money(v.amount)]));
+					ok = await ask_approval(this.floor, __("Transfer of {0} from the drawer to {1}", [money(v.amount), source_label(data.sources, v.source)]));
 					if (!ok) return;
 				}
 				return this.shift_busy(d, async () => {
 					const je = await frappe.xcall("resto.resto.drawer_cash.cash_drop", { ...v, request_id, ...ok });
+					d.hide();
+					frappe.show_alert({ message: __("Recorded: {0}", [je]), indicator: "green" });
+				});
+			},
+		});
+		d.show();
+	}
+
+	// Equipment or another fixed asset bought (D-311): into the chosen asset account, paid from the
+	// chosen source; nothing enters the stock. A manager approves it.
+	async asset_purchase() {
+		const data = await frappe.xcall("resto.resto.shift.asset_data");
+		if (!data.sources.length) return frappe.msgprint(__("This shift has no cash payment method"));
+		if (!data.accounts.length) return frappe.msgprint(__("The company has no fixed asset account yet: an accountant adds one first"));
+		const request_id = frappe.utils.get_random(20);
+		const account_name = (a) => (data.accounts.find((x) => x.name === a) || {}).account_name || a;
+		const d = new frappe.ui.Dialog({
+			title: SM("Buy an Asset or Equipment"),
+			fields: [
+				{
+					fieldname: "asset_account",
+					fieldtype: "Select",
+					label: __("Asset Account"),
+					reqd: 1,
+					options: data.accounts.map((a) => ({ value: a.name, label: a.account_name })),
+					default: data.accounts.length === 1 ? data.accounts[0].name : "",
+					description: SM("Nothing enters the stock, and no depreciation is calculated."),
+				},
+				{ fieldname: "remarks", fieldtype: "Data", label: __("What Was Bought"), reqd: 1 },
+				{ fieldname: "amount", fieldtype: "Currency", label: __("Amount"), reqd: 1 },
+				source_field(data.sources, __("Paid From")),
+				{ fieldname: "receipt", fieldtype: "Attach", label: __("Receipt"), reqd: data.receipt_required ? 1 : 0 },
+			],
+			primary_action_label: __("Save and Post"),
+			primary_action: async (v) => {
+				const sure = await confirm_post([
+					`<p>${__("{0} will be paid from «{1}» and added to {2}: {3}.", [
+						`<b>${money(v.amount)}</b>`,
+						esc(source_label(data.sources, v.source)),
+						`<b>${esc(account_name(v.asset_account))}</b>`,
+						esc(v.remarks),
+					])}</p>`,
+				]);
+				if (!sure) return;
+				let ok = {};
+				if (data.needs_pin) {
+					ok = await ask_approval(this.floor, __("Asset or equipment purchase of {0}", [money(v.amount)]));
+					if (!ok) return;
+				}
+				return this.shift_busy(d, async () => {
+					const je = await frappe.xcall("resto.resto.shift.asset_purchase", { ...v, request_id, ...ok });
 					d.hide();
 					frappe.show_alert({ message: __("Recorded: {0}", [je]), indicator: "green" });
 				});
@@ -2233,18 +2324,18 @@ class RestoFloor {
 		const request_id = frappe.utils.get_random(20);
 		let debt = null;
 		const d = new frappe.ui.Dialog({
-			title: __("Collect Debt"),
+			title: SM("Collect from a Customer"),
 			fields: [
 				{ fieldname: "customer", fieldtype: "Link", options: "Customer", label: __("Customer"), reqd: 1, onchange: () => load() },
 				{ fieldname: "owed", fieldtype: "HTML" },
 				{ fieldname: "amount", fieldtype: "Currency", label: __("Amount Paid"), reqd: 1 },
-				{ fieldname: "mode_of_payment", fieldtype: "Select", label: __("Mode of Payment"), reqd: 1 },
+				{ fieldname: "source", fieldtype: "Select", label: __("Received Into"), reqd: 1 },
 			],
 			primary_action_label: __("Collect"),
 			primary_action: async (v) => {
 				const who = (debt && debt.customer_name) || v.customer;
 				const sure = await confirm_post([
-					`<p>${__("{0} will be received from {1} into «{2}», against their oldest unpaid bills first.", [`<b>${money(v.amount)}</b>`, `<b>${esc(who)}</b>`, esc(v.mode_of_payment)])}</p>`,
+					`<p>${__("{0} will be received from {1} into «{2}», against their oldest unpaid bills first.", [`<b>${money(v.amount)}</b>`, `<b>${esc(who)}</b>`, esc(source_label(debt.sources, v.source))])}</p>`,
 				]);
 				if (!sure) return;
 				return this.shift_busy(d, async () => {
@@ -2259,8 +2350,8 @@ class RestoFloor {
 			if (!customer) return d.fields_dict.owed.$wrapper.html("");
 			debt = await frappe.xcall("resto.resto.shift.customer_debt", { customer });
 			if (customer !== d.get_value("customer")) return; // changed meanwhile
-			d.set_df_property("mode_of_payment", "options", debt.modes.join("\n"));
-			if (!d.get_value("mode_of_payment")) d.set_value("mode_of_payment", debt.modes[0]);
+			d.set_df_property("source", "options", debt.sources.map((x) => ({ value: x.key, label: x.label })));
+			if (!d.get_value("source") && debt.sources.length) d.set_value("source", debt.sources[0].key);
 			d.fields_dict.owed.$wrapper.html(
 				debt.total > 0.005
 					? `<p><b>${__("Owes {0}", [money(debt.total)])}</b></p>
@@ -2344,7 +2435,7 @@ class RestoFloor {
 					const done = new frappe.ui.Dialog({ title: __("Shift closed: {0}", [res.closing]), size: "large", fields: [{ fieldname: "html", fieldtype: "HTML" }] });
 					done.fields_dict.html.$wrapper.html(this.shift_report(res, false));
 					// The cash counted taken to the safe now, leaving the change for tomorrow (D-245).
-					done.set_secondary_action_label(__("Cash Drop to the Main Safe"));
+					done.set_secondary_action_label(SM("Transfer from the Drawer"));
 					done.set_secondary_action(() => this.cash_drop());
 					// The closing report on paper, for the manager to sign (Resto Shift Close).
 					done.set_primary_action(__("Print"), () =>
@@ -3224,7 +3315,7 @@ class RestoFloor {
 			);
 		} else {
 			fields.push(
-				{ fieldname: "reason", fieldtype: "Data", label: __("Void Reason"), reqd: 1 },
+				{ fieldname: "reason", fieldtype: "Data", label: __("Void Reason"), reqd: this.floor.reasons_required === 0 ? 0 : 1 },
 				{
 					fieldname: "cooked",
 					fieldtype: "Check",
@@ -4004,7 +4095,7 @@ class RestoFloor {
 	cancel() {
 		const o = this.order;
 		const sent = (o.items || []).filter((d) => !["Not Sent", "Void"].includes(d.kitchen_status));
-		const fields = [{ fieldname: "reason", fieldtype: "Small Text", label: __("Cancel Reason"), reqd: 1 }];
+		const fields = [{ fieldname: "reason", fieldtype: "Small Text", label: __("Cancel Reason"), reqd: this.floor.reasons_required === 0 ? 0 : 1 }];
 		if (sent.length) {
 			// What the kitchen already made is posted as waste; what it did not make stays in stock.
 			fields.push({
@@ -4551,6 +4642,8 @@ class RestoFloor {
 		.rf-lock-open, .rf-lock-sw { width:100%; }
 		.rf-menu-list { display:flex; flex-direction:column; gap:8px; }
 		.rf-menu-btn { width:100%; justify-content:flex-start; min-height:48px; }
+		.rf-menu-btn.rf-menu-two { flex-direction:column; align-items:flex-start; gap:2px; text-align:start; padding-top:6px; padding-bottom:6px; }
+		.rf-menu-btn.rf-menu-two small { color:var(--text-muted); font-weight:400; white-space:normal; line-height:1.35; }
 		.rf-menu-btn.rf-danger { color:var(--rf-red-ink); border-color:var(--rf-red-soft); margin-top:8px; }
 		.rf-menu-cols { display:grid; grid-template-columns:1fr 1fr; gap:8px 16px; align-items:start; }
 		.rf-menu-foot { margin-top:12px; padding-top:12px; border-top:1px solid var(--rf-line, #e5e7eb); }

@@ -17,8 +17,8 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, nowdate
 
-from resto.resto import approval
-from resto.resto.utils import CASHIER, get_settings, has_role, require_role
+from resto.resto import approval, sources
+from resto.resto.utils import CASHIER, get_settings, require_role
 
 ACCOUNTS_PRECISION = 2
 CASH_IN, CASH_DROP = "Cash In", "Cash Drop"
@@ -183,18 +183,20 @@ def cash_in_data():
 	safe = get_settings().get("main_safe_account")
 	return {
 		"modes": shifts._cash_modes(shift),
+		"sources": sources.public(shift, sources.TRANSFER),
 		"workers": workers,
 		"safe": bool(safe and not main_safe_problem(safe, company)),
 		"accounts": other_accounts(company),
 		# Change and other reasons always need a manager's PIN (none for a manager).
-		"needs_pin": not has_role(),
+		"needs_pin": approval.pin_needed(),
 	}
 
 
 @frappe.whitelist(methods=["POST"])
-def add_cash_in(reason, amount, mode_of_payment, employee=None, account=None, remarks=None, request_id=None, approver=None, pin=None):
+def add_cash_in(reason, amount, mode_of_payment, employee=None, account=None, remarks=None, request_id=None, approver=None, pin=None, source=None):
 	"""Money put into the drawer: a Journal Entry into the drawer's cash account, counted by the shift
-	(its expected amount goes up)."""
+	(its expected amount goes up). A transfer (CHANGE) comes from the main safe or, given a source,
+	from that payment source (D-310)."""
 	from resto.resto import shift as shifts
 	from resto.resto import staff_advance
 
@@ -223,11 +225,19 @@ def add_cash_in(reason, amount, mode_of_payment, employee=None, account=None, re
 		return _record(shift, je, account=advance_account, employee=employee, employee_name=name, **row)
 
 	if reason == CHANGE:
-		safe = main_safe(shift.company, drawer)
-		approved_by = approval.approve("drawer_cash_in", shift.name, amount, approver, pin, details=_(CHANGE))
-		text = _("Change from the main safe, shift {0}").format(shift.name)
+		src = sources.resolve(shift, sources.TRANSFER, source) if source else None
+		safe = src.account if src else main_safe(shift.company, drawer)
+		if safe == drawer:
+			frappe.throw(_("{0} is the drawer's own account: money cannot come into the drawer from itself").format(frappe.bold(safe)))
+		label = src.label if src else _("Main Safe", context="Resto Payment Source")
+		approved_by = approval.approve("drawer_cash_in", shift.name, amount, approver, pin, details=label)
+		text = (
+			_("Transfer into the drawer from {0}, shift {1}").format(src.label, shift.name)
+			if src
+			else _("Change from the main safe, shift {0}").format(shift.name)
+		)
 		je = _post(shift, drawer, safe, amount, text + (f" ({note})" if note else ""))
-		return _record(shift, je, account=safe, approved_by=approved_by, **row)
+		return _record(shift, je, account=safe, source=label, source_account=safe, approved_by=approved_by, **row)
 
 	if reason == OTHER:
 		if account not in {a["name"] for a in other_accounts(shift.company)}:
@@ -297,8 +307,9 @@ def drop_data():
 		"shift": shift.name,
 		"after_close": after_close,
 		"modes": modes,
+		"sources": sources.public(shift, sources.TRANSFER),
 		"safe": get_settings().get("main_safe_account"),
-		"needs_pin": not has_role(),
+		"needs_pin": approval.pin_needed(),
 	}
 	if after_close:
 		# The count is the cashier's own: shown also when counting blind.
@@ -307,10 +318,11 @@ def drop_data():
 
 
 @frappe.whitelist(methods=["POST"])
-def cash_drop(amount, mode_of_payment, remarks=None, request_id=None, approver=None, pin=None):
-	"""Cash taken out of the drawer to the main safe, with a manager's PIN: a Journal Entry from the
-	drawer's cash account into the Main Safe Account. During the shift its expected amount goes down;
-	right after the close it is taken from what was counted."""
+def cash_drop(amount, mode_of_payment, remarks=None, request_id=None, approver=None, pin=None, source=None):
+	"""Cash taken out of the drawer to the main safe (or, given a source, to that payment source,
+	D-310), with a manager's PIN: a Journal Entry from the drawer's cash account into the other one.
+	During the shift its expected amount goes down; right after the close it is taken from what was
+	counted."""
 	from resto.resto import shift as shifts
 
 	require_role(CASHIER)
@@ -322,7 +334,11 @@ def cash_drop(amount, mode_of_payment, remarks=None, request_id=None, approver=N
 	if mode_of_payment not in shifts._cash_modes(shift):
 		frappe.throw(_("Payment method {0} is not a cash method of this shift").format(frappe.bold(mode_of_payment)))
 	drawer = shifts._mode_account(mode_of_payment, shift.company)
-	safe = main_safe(shift.company, drawer)
+	src = sources.resolve(shift, sources.TRANSFER, source) if source else None
+	safe = src.account if src else main_safe(shift.company, drawer)
+	if safe == drawer:
+		frappe.throw(_("{0} is the drawer's own account: choose another place for the money").format(frappe.bold(safe)))
+	label = src.label if src else _("Main Safe", context="Resto Payment Source")
 	if after_close:
 		left = _left_after_close(shift, mode_of_payment)
 		if amount > left + 0.005:
@@ -335,11 +351,16 @@ def cash_drop(amount, mode_of_payment, remarks=None, request_id=None, approver=N
 			frappe.throw(
 				_("Only {0} should be in the drawer for {1}").format(frappe.format(row["expected_amount"], "Currency"), mode_of_payment)
 			)
-	approved_by = approval.approve("cash_drop", shift.name, amount, approver, pin, details=mode_of_payment)
+	approved_by = approval.approve("cash_drop", shift.name, amount, approver, pin, details=f"{mode_of_payment} → {label}")
 	note = (remarks or "").strip()
-	text = (
-		_("Cash drop to the main safe after the close, shift {0}") if after_close else _("Cash drop to the main safe, shift {0}")
-	).format(shift.name)
+	if src:
+		text = (
+			_("Transfer from the drawer to {0} after the close, shift {1}") if after_close else _("Transfer from the drawer to {0}, shift {1}")
+		).format(src.label, shift.name)
+	else:
+		text = (
+			_("Cash drop to the main safe after the close, shift {0}") if after_close else _("Cash drop to the main safe, shift {0}")
+		).format(shift.name)
 	je = _post(shift, safe, drawer, amount, text + (f" ({note})" if note else ""))
 	return _record(
 		shift,
@@ -349,6 +370,8 @@ def cash_drop(amount, mode_of_payment, remarks=None, request_id=None, approver=N
 		after_close=1 if after_close else 0,
 		mode_of_payment=mode_of_payment,
 		account=safe,
+		source=label,
+		source_account=safe,
 		amount=amount,
 		remarks=note,
 		approved_by=approved_by,

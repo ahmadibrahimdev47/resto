@@ -44,6 +44,7 @@ ACTIONS = {
 	"cash_drop": "Cash drop to the main safe",
 	"free_extra": "Free extra portions above the limit",
 	"item_discount": "Item discount above the limit",
+	"asset_purchase": "Asset or equipment purchase",
 }
 
 
@@ -158,15 +159,31 @@ def _log_failure(*args):
 # --------------------------------------------------------------------------- approve
 
 
+def pin_required():
+	"""Resto Settings «Ask for the Manager's PIN» (D-312), on by default."""
+	from resto.resto.utils import get_settings
+
+	return bool(cint(get_settings().get("require_manager_pin")))
+
+
+def pin_needed():
+	"""The session user would be asked for a manager's PIN: the setting is on and they are no manager."""
+	return pin_required() and not has_role()
+
+
 def approve(action, reference, amount=0, approver=None, pin=None, details=None):
-	"""Pass when the session user is a manager; otherwise the approver's PIN must be right. Returns
-	the approving user. Called inside the action itself, before it changes anything."""
+	"""Pass when the session user is a manager, or when Resto Settings asks for no PIN (D-312);
+	otherwise the approver's PIN must be right. Either way the action is logged with who did it and
+	the amount. Returns the approving user. Called inside the action itself, before it changes anything."""
 	cache = frappe.flags.setdefault("resto_approvals", {})  # this request only
 	key = (action, reference, flt(amount, 2))
 	if key in cache:
 		return cache[key]  # the same action checked twice in one call (floor, then billing)
 	label = _(ACTIONS[action])
-	if has_role():
+	if has_role() or not pin_required():
+		if not has_role():
+			# Nobody approved it: the log says so, for the owner's review after the fact.
+			details = " · ".join(filter(None, [_("No PIN asked (Resto Settings)"), details]))
 		_log(label, reference, amount, frappe.session.user, "Approved", details)
 		cache[key] = frappe.session.user
 		return frappe.session.user

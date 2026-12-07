@@ -10,8 +10,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
-from resto.resto import approval
-from resto.resto.utils import CASHIER, get_settings, has_role, require_role
+from resto.resto import approval, sources
+from resto.resto.utils import CASHIER, get_settings, require_role
 
 ACCOUNTS_PRECISION = 2
 
@@ -76,6 +76,7 @@ def advance_data():
 	return {
 		"company": shift.company,
 		"modes": shifts._cash_modes(shift),
+		"sources": sources.public(shift, sources.OUT),
 		# Read here, not by the screen: the cashier only picks a worker (select on Employee).
 		"employees": frappe.get_all(
 			"Employee",
@@ -84,16 +85,17 @@ def advance_data():
 			order_by="employee_name asc",
 		),
 		# Above this a manager's PIN is asked (None: never, or the user is a manager).
-		"approval_above": cap if cap and not has_role() else None,
+		"approval_above": cap if cap and approval.pin_needed() else None,
 		# The cashier's own worker: a manager's PIN whatever the amount (none for a manager).
-		"own": own_workers() if _self_needs_manager() and not has_role() else [],
+		"own": own_workers() if _self_needs_manager() and approval.pin_needed() else [],
 	}
 
 
 @frappe.whitelist(methods=["POST"])
-def add_advance(employee, amount, mode_of_payment, remarks=None, request_id=None, approver=None, pin=None):
-	"""Pay a worker an advance out of the drawer: a Journal Entry into the Staff Advances Account
-	with the worker as party, counted by the shift (its expected amount goes down)."""
+def add_advance(employee, amount, mode_of_payment=None, remarks=None, request_id=None, approver=None, pin=None, source=None):
+	"""Pay a worker an advance: a Journal Entry into the Staff Advances Account with the worker as
+	party, from the drawer (counted by the shift: its expected amount goes down) or from another
+	payment source (D-310)."""
 	from resto.resto import shift as shifts
 
 	require_role(CASHIER)
@@ -106,17 +108,10 @@ def add_advance(employee, amount, mode_of_payment, remarks=None, request_id=None
 	amount = flt(amount, ACCOUNTS_PRECISION)
 	if amount <= 0:
 		frappe.throw(_("The advance must be more than zero"))
-	if mode_of_payment not in shifts._cash_modes(shift):
-		frappe.throw(_("Payment method {0} is not a cash method of this shift").format(frappe.bold(mode_of_payment)))
+	src = sources.resolve(shift, sources.OUT, source, mode_of_payment)
 	advance_account = account(shift.company)
 	name = _employee(employee, shift.company)
-	row = next((r for r in shifts.compute(shift)["rows"] if r["mode_of_payment"] == mode_of_payment), None)
-	if not row or amount > row["expected_amount"] + 0.005:
-		if shifts._blind() or not row:
-			frappe.throw(_("The drawer does not hold that much for {0}").format(mode_of_payment))
-		frappe.throw(
-			_("Only {0} should be in the drawer for {1}").format(frappe.format(row["expected_amount"], "Currency"), mode_of_payment)
-		)
+	shifts._check_drawer(shift, src, amount)
 	approved_by = None
 	cap = flt(get_settings().get("staff_advance_cap"))
 	if cap and amount > cap + 0.005:
@@ -138,7 +133,7 @@ def add_advance(employee, amount, mode_of_payment, remarks=None, request_id=None
 	je.append(
 		"accounts",
 		{
-			"account": shifts._mode_account(mode_of_payment, shift.company),
+			"account": src.account,
 			"credit_in_account_currency": amount,
 			"cost_center": shifts._cost_center(shift),
 		},
@@ -149,7 +144,7 @@ def add_advance(employee, amount, mode_of_payment, remarks=None, request_id=None
 	shift.append(
 		"advances",
 		{
-			"mode_of_payment": mode_of_payment,
+			**sources.row_fields(src),
 			"employee": employee,
 			"employee_name": name,
 			"amount": amount,

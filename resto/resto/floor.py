@@ -206,6 +206,11 @@ def get_floor():
 		"kitchen_printers_only": cint(settings.get("kitchen_printers_only")),
 		# Paid dine-in tables free themselves when every dish was served (the rule before D-294).
 		"auto_free_table": cint(settings.get("auto_free_table_after_payment")),
+		# What the floor asks for (D-312): the manager's PIN, and a reason for a void or a cancel.
+		"pin_required": int(approval.pin_required()),
+		"reasons_required": int(reasons_required()),
+		# The shift menu offers «شراء أصل أو معدات» (D-311).
+		"asset_purchase": cint(settings.get("asset_purchase")),
 		"roles": {
 			"manager": has_role(),
 			"waiter": has_role(WAITER),
@@ -986,13 +991,12 @@ def fire_course(order, course):
 
 
 @frappe.whitelist(methods=["POST"])
-def void_line(order, line, reason, cooked=0, approver=None, pin=None):
+def void_line(order, line, reason=None, cooked=0, approver=None, pin=None):
 	"""Void a line. After it was sent to the kitchen: a manager, or a manager's PIN (D-204).
 	cooked: the dish was already made, so its ingredients are booked as waste; otherwise they would
 	stay in book stock and show up later as a count loss."""
 	require_role(WAITER, CASHIER)
-	if not (reason or "").strip():
-		frappe.throw(_("Enter a reason for the void"))
+	reason = _reason(reason, _("Enter a reason for the void"))
 	doc = _get_order(order)
 	row = _line(doc, line)
 	was_sent = row.kitchen_status not in ("Not Sent", "Void")
@@ -1006,10 +1010,22 @@ def void_line(order, line, reason, cooked=0, approver=None, pin=None):
 	kitchen.void_line(doc, row, reason.strip())
 	_reopen_if_billed(doc)
 	_save(doc)
-	doc.add_comment("Info", _("Voided {0}: {1}").format(row.item_name, reason))
+	doc.add_comment("Info", _("Voided {0}: {1}").format(row.item_name, reason) if reason else _("Voided {0}").format(row.item_name))
 	if cint(cooked) and was_sent:
 		_waste_for_void(doc, row, reason.strip())
 	return doc.name
+
+
+def reasons_required():
+	"""Resto Settings «Reasons Required for Voids and Cancellations» (D-312), on by default."""
+	return bool(cint(get_settings().get("require_reasons")))
+
+
+def _reason(reason, message):
+	reason = (reason or "").strip()
+	if not reason and reasons_required():
+		frappe.throw(message)
+	return reason
 
 
 def _free_extras_problem(doc, row):
@@ -1509,16 +1525,14 @@ COOKED_WASTE_HOURS = 12
 
 
 @frappe.whitelist(methods=["POST"])
-def cancel_order(order, reason, cooked=None, approver=None, pin=None):
+def cancel_order(order, reason=None, cooked=None, approver=None, pin=None):
 	"""Cancel an order. With sent items this needs a manager (or a manager's PIN, D-204) and the
 	kitchen gets void tickets.
 
 	cooked: the sent lines the kitchen already made (JSON list of line names, or {line: dishes}): their
 	ingredients are posted as waste, as for a void after cooking; the others stay in stock."""
 	require_role(WAITER, CASHIER)
-	if not (reason or "").strip():
-		frappe.throw(_("Enter a reason"))
-	reason = reason.strip()
+	reason = _reason(reason, _("Enter a reason"))
 	doc = _get_order(order)
 	if any(not d.cancelled for d in doc.invoices):
 		frappe.throw(_("Part of this order is paid; it cannot be cancelled"))

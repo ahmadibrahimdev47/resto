@@ -1,0 +1,69 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-07 16:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "label",
+  "affects_drawer",
+  "mode_of_payment",
+  "account"
+ ],
+ "fields": [
+  {
+   "fieldname": "label",
+   "fieldtype": "Data",
+   "label": "Label",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 3,
+   "description": "What the cashier sees, such as the drawer, the main safe or a wallet."
+  },
+  {
+   "fieldname": "affects_drawer",
+   "fieldtype": "Check",
+   "label": "Counted by the Shift",
+   "in_list_view": 1,
+   "columns": 2,
+   "description": "The cashier's drawer: what is paid from it or into it moves what the shift should hold. Its account is the payment method's."
+  },
+  {
+   "fieldname": "mode_of_payment",
+   "fieldtype": "Link",
+   "label": "Mode of Payment",
+   "options": "Mode of Payment",
+   "in_list_view": 1,
+   "columns": 2,
+   "description": "Counted by the shift: one of the shift's payment methods (empty: its cash method). Otherwise optional, written on the entries."
+  },
+  {
+   "fieldname": "account",
+   "fieldtype": "Link",
+   "label": "Account",
+   "options": "Account",
+   "in_list_view": 1,
+   "columns": 3,
+   "mandatory_depends_on": "eval:!doc.affects_drawer",
+   "description": "A cash or bank account of the company. Not used when the source is counted by the shift."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "is_submittable": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-07 16:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Resto",
+ "name": "Resto Payment Source",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [],
+ "quick_entry": 0,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

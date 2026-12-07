@@ -58,7 +58,8 @@ def bought_lines(filters):
 		select coalesce(pr.posting_date, pi.posting_date) as day, 'Purchase Invoice' as doctype, pi.name as doc,
 			pi.supplier, pi.is_return, pii.item_code, pii.item_name, pii.item_group, pii.stock_uom as uom,
 			pii.stock_qty as qty, pii.base_net_amount as amount,
-			exists (select 1 from `tabResto Shift Purchase` sp where sp.purchase_invoice = pi.name) as drawer
+			exists (select 1 from `tabResto Shift Purchase` sp where sp.purchase_invoice = pi.name
+				and ifnull(sp.mode_of_payment, '') != '') as drawer
 		from `tabPurchase Invoice Item` pii
 		join `tabPurchase Invoice` pi on pi.name = pii.parent
 		left join `tabPurchase Receipt` pr on pr.name = pii.purchase_receipt and pr.docstatus = 1

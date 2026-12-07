@@ -92,6 +92,7 @@ class RestoSettings(Document):
 		for row in self.get("drawer_expense_accounts") or []:
 			if frappe.db.get_value("Account", row.account, "root_type") != "Expense":
 				frappe.throw(_("{0} is not an expense account").format(frappe.bold(row.account)))
+		self.validate_payment_sources()
 
 		self.validate_price_lists()
 		self.validate_food_cost_levels()
@@ -100,6 +101,32 @@ class RestoSettings(Document):
 			self.cashier_print_method = "Server Printer" if self.cashier_printer else "Browser Button"
 		if self.cashier_print_method == "Server Printer" and not self.cashier_printer:
 			frappe.throw(_("Choose the cashier printer, or another printing method"))
+
+	def validate_payment_sources(self):
+		"""Each source once; one the shift counts is a payment method of the shift, any other a cash
+		or bank account of the company (D-310). Asset accounts are fixed asset accounts."""
+		from resto.resto.sources import account_problem
+
+		labels = set()
+		for row in self.get("payment_sources") or []:
+			row.label = (row.label or "").strip()
+			if row.label in labels:
+				frappe.throw(_("Payment source {0} is listed twice").format(frappe.bold(row.label)))
+			labels.add(row.label)
+			if cint(row.affects_drawer):
+				row.account = None  # the payment method's own account, in the shift's company
+				continue
+			if not row.account:
+				frappe.throw(_("Payment source {0}: choose its account").format(frappe.bold(row.label)))
+			problem = account_problem(row.account, self.company)
+			if problem:
+				frappe.throw(problem)
+		for row in self.get("asset_accounts") or []:
+			acc = frappe.db.get_value("Account", row.account, ["company", "account_type", "is_group"], as_dict=True)
+			if not acc or acc.company != self.company or acc.account_type != "Fixed Asset" or cint(acc.is_group):
+				frappe.throw(
+					_("{0} is not a fixed asset account of company {1}").format(frappe.bold(row.account), frappe.bold(self.company))
+				)
 
 	def validate_consumables(self):
 		"""Automatic Consumables (D-224): each billed as its own stock line at no price, once per order

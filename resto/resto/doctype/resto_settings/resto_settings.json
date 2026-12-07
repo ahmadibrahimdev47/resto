@@ -44,6 +44,9 @@
   "main_safe_account",
   "negative_cash",
   "drawer_cash_in_accounts",
+  "payment_sources",
+  "asset_purchase",
+  "asset_accounts",
   "salary_account",
   "fixed_expense_accounts",
   "followed_accounts",
@@ -78,6 +81,8 @@
   "waiter_discount_limit",
   "column_break_discount",
   "cashier_discount_limit",
+  "require_manager_pin",
+  "require_reasons",
   "printing_section",
   "cashier_print_method",
   "cashier_printer",
@@ -345,6 +350,28 @@
    "description": "The accounts money put into the drawer for another reason may come from (a manager's PIN and a note each time). Empty: no other reason is offered."
   },
   {
+   "fieldname": "payment_sources",
+   "fieldtype": "Table",
+   "label": "Payment Sources",
+   "options": "Resto Payment Source",
+   "description": "Where the shift menu's buttons pay from or receive into: the drawer, the main safe, a wallet and the like. Empty: the drawer's cash method only, and the main safe for transfers."
+  },
+  {
+   "fieldname": "asset_purchase",
+   "fieldtype": "Check",
+   "label": "Asset or Equipment Purchase from the Shift Menu",
+   "default": "0",
+   "description": "A button that records equipment bought (not stock) straight into a fixed asset account, paid from a payment source. No Asset document or depreciation is made."
+  },
+  {
+   "fieldname": "asset_accounts",
+   "fieldtype": "Table MultiSelect",
+   "label": "Asset Accounts",
+   "options": "Resto Expense Account",
+   "depends_on": "eval:doc.asset_purchase",
+   "description": "The fixed asset accounts the cashier may choose. Empty: every fixed asset account of the company."
+  },
+  {
    "fieldname": "salary_account",
    "fieldtype": "Link",
    "label": "Salaries Account",
@@ -561,6 +588,20 @@
    "description": "Bigger discounts need the Resto Manager role."
   },
   {
+   "fieldname": "require_manager_pin",
+   "fieldtype": "Check",
+   "label": "Ask for the Manager's PIN",
+   "default": "1",
+   "description": "Off: what needs a manager's PIN (a void after the kitchen, a cancel, a discount above the limit, cash moves and the like) goes through for the cashier. Each one is still logged with who did it and the amount."
+  },
+  {
+   "fieldname": "require_reasons",
+   "fieldtype": "Check",
+   "label": "Reasons Required for Voids and Cancellations",
+   "default": "1",
+   "description": "Off: the reason is optional."
+  },
+  {
    "fieldname": "printing_section",
    "fieldtype": "Section Break",
    "label": "Printing",
@@ -657,7 +698,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 14:00:00.000000",
+ "modified": "2026-12-07 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

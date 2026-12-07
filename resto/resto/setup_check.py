@@ -70,7 +70,7 @@ class SetupCheck:
 			self.error(area, _("Set the company in Resto Settings"))
 		for field, label in (
 			("selling_price_list", _("Selling Price List")),
-			("main_warehouse", _("Main Store")),
+			# The Main Store may be left empty: one store, the kitchen (D-313).
 			("kitchen_warehouse", _("Kitchen Warehouse")),
 			("menu_item_group", _("Menu Item Group")),
 			("prepared_item_group", _("Prepared Item Group")),

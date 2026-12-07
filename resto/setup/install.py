@@ -509,7 +509,7 @@ PACKAGING_GROUP = "مواد التغليف"
 
 def set_new_setting_defaults():
 	"""Settings added in later versions get their default once (a Single keeps no default by itself)."""
-	defaults = [("vat_on_service", 1), ("negative_cash", "Warn Only")]
+	defaults = [("vat_on_service", 1), ("negative_cash", "Warn Only"), ("require_manager_pin", 1), ("require_reasons", 1)]
 	# Resto's receipt prints the copy labels, sides per copy and the kitchen ticket numbers.
 	if frappe.db.exists("Print Format", "Resto Receipt"):
 		defaults.append(("receipt_print_format", "Resto Receipt"))
