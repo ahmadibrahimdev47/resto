@@ -198,7 +198,7 @@ def by_cashier(filters):
 	counts them), the lines they voided, the orders and bills they cancelled, their shifts' over/short."""
 	cond = " and si.owner = %(cashier)s" if filters.get("cashier") else ""
 	sold = frappe.db.sql(
-		f"""select si.owner as user,
+		f"""select si.owner as person,
 			sum(case when si.is_return = 0 then 1 else 0 end) as bills,
 			count(distinct case when si.is_return = 0 then {ORDER_KEY} end) as orders,
 			sum(si.base_net_total) as net_sales,
@@ -209,7 +209,7 @@ def by_cashier(filters):
 		filters,
 		as_dict=True,
 	)
-	people = {r.user: frappe._dict(r) for r in sold}
+	people = {r.person: frappe._dict(r, user=r.person) for r in sold}
 
 	def add(user, **values):
 		row = people.setdefault(user, frappe._dict(user=user, bills=0, orders=0, net_sales=0, discount=0))
@@ -217,7 +217,7 @@ def by_cashier(filters):
 			row[k] = flt(row.get(k)) + flt(v)
 
 	for r in frappe.db.sql(
-		"""select oi.voided_by as user, count(*) as lines, sum(oi.amount) as amount
+		"""select oi.voided_by as person, count(*) as line_count, sum(oi.amount) as amount
 		from `tabResto Order Item` oi join `tabResto Order` o on o.name = oi.parent
 		where oi.kitchen_status = 'Void' and ifnull(oi.voided_by, '') != '' and o.company = %(company)s
 			and date(o.opened_at) between %(from_date)s and %(to_date)s
@@ -225,23 +225,23 @@ def by_cashier(filters):
 		filters,
 		as_dict=True,
 	):
-		add(r.user, voided_lines=r.lines, voided_amount=r.amount)
+		add(r.person, voided_lines=r.line_count, voided_amount=r.amount)
 	for r in frappe.db.sql(
-		"""select o.modified_by as user, count(*) as n from `tabResto Order` o
+		"""select o.modified_by as person, count(*) as n from `tabResto Order` o
 		where o.status = 'Cancelled' and o.company = %(company)s and date(o.opened_at) between %(from_date)s and %(to_date)s
 		group by o.modified_by""",
 		filters,
 		as_dict=True,
 	):
-		add(r.user, cancelled_orders=r.n)
+		add(r.person, cancelled_orders=r.n)
 	for r in frappe.db.sql(
-		"""select si.modified_by as user, count(*) as n from `tabSales Invoice` si
+		"""select si.modified_by as person, count(*) as n from `tabSales Invoice` si
 		where si.docstatus = 2 and si.company = %(company)s and si.posting_date between %(from_date)s and %(to_date)s
 		group by si.modified_by""",
 		filters,
 		as_dict=True,
 	):
-		add(r.user, cancelled_bills=r.n)
+		add(r.person, cancelled_bills=r.n)
 	for s in shifts(frappe._dict(filters, shift=None, status=None)):
 		add(s.user, shifts=1, cash_difference=s.total_difference if s.status == "Closed" else 0)
 	if filters.get("cashier"):
