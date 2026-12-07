@@ -484,10 +484,13 @@ class RestoFloor {
 	async refresh() {
 		if (!$(this.wrapper).is(":visible")) return;
 		const seq = (this._refresh_seq = (this._refresh_seq || 0) + 1);
+		const so_seq = this._so_seq;
 		let floor;
 		try {
 			floor = await call("get_floor");
 			if (seq !== this._refresh_seq) return; // a newer refresh was asked for meanwhile
+			// A dish marked or a run-out answered here while this was read: the answer is newer.
+			if (so_seq !== this._so_seq && this.floor) Object.assign(floor, { sold_out: this.floor.sold_out, prep_out: this.floor.prep_out });
 			this.floor = floor;
 		} catch (e) {
 			if (e && e.network) {
@@ -546,6 +549,7 @@ class RestoFloor {
 			return resto.prep_out.dialog(list, {
 				can_mark: this.floor.sold_out && this.floor.sold_out.can_mark,
 				on_answer: (prep_item, state) => {
+					this._so_seq = (this._so_seq || 0) + 1;
 					if (state) this.floor.sold_out = state;
 					this.floor.prep_out = (this.floor.prep_out || []).filter((p) => p.prep_item !== prep_item);
 					this.render_floor();
@@ -557,6 +561,7 @@ class RestoFloor {
 		$b.closest(".rf-prep-out").find("button").prop("disabled", true);
 		try {
 			await resto.prep_out.dismiss_all(list);
+			this._so_seq = (this._so_seq || 0) + 1;
 			this.floor.prep_out = [];
 			this.render_floor();
 		} catch (e) {
@@ -4201,6 +4206,7 @@ class RestoFloor {
 			$b.prop("disabled", true);
 			try {
 				this.floor.sold_out = await frappe.xcall("resto.resto.sold_out.set_sold_out", { item_code: $b.attr("data-so"), out: cint($b.attr("data-out")) });
+				this._so_seq = (this._so_seq || 0) + 1;
 				draw();
 				this.mark_sold_out();
 			} catch (err) {
