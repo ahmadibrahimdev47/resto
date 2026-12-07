@@ -670,6 +670,22 @@
    "open_in_new_tab": 0,
    "show_arrow": 0,
    "type": "Link",
+   "label": "Resto Returning Customers",
+   "link_type": "Report",
+   "link_to": "Resto Returning Customers",
+   "icon": ""
+  },
+  {
+   "added": 0,
+   "child": 1,
+   "collapsible": 1,
+   "hidden": 0,
+   "indent": 0,
+   "is_default_module": 0,
+   "keep_closed": 0,
+   "open_in_new_tab": 0,
+   "show_arrow": 0,
+   "type": "Link",
    "label": "Resto Daily Purchases",
    "link_type": "Report",
    "link_to": "Resto Daily Purchases",
@@ -1074,7 +1090,7 @@
    "icon": ""
   }
  ],
- "modified": "2026-12-07 15:00:00.000000",
+ "modified": "2026-12-07 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto",
