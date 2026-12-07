@@ -340,21 +340,30 @@ LIMIT = 20
 
 
 def long_tables(company, now):
+	"""Tables open past the setting in this business day. Tables still open from an earlier
+	business day are one row of how many (D-330): a table nobody closed is not open for days."""
+	from resto.resto.kitchen import business_day_start
+
 	after = cint(get_settings().get("long_table_minutes")) or 90
+	day_start = business_day_start(now)
+	open_tables = {
+		"status": ("in", OPEN_STATUSES),
+		"company": company,
+		"order_type": "Dine In",
+		"resto_table": ("is", "set"),
+	}
+	old = frappe.db.count("Resto Order", {**open_tables, "opened_at": ("<", day_start)})
 	orders = frappe.get_all(
 		"Resto Order",
 		filters={
-			"status": ("in", OPEN_STATUSES),
-			"company": company,
-			"order_type": "Dine In",
-			"resto_table": ("is", "set"),
-			"opened_at": ("<=", add_to_date(now, minutes=-after)),
+			**open_tables,
+			"opened_at": ("between", (day_start, add_to_date(now, minutes=-after))),
 		},
 		fields=["name", "resto_table", "opened_at"],
 		order_by="opened_at asc",
 		limit=LIMIT,
 	)
-	return [
+	rows = [
 		{
 			"kind": "table",
 			"title": _("Table {0}", context="Resto").format(o.resto_table),
@@ -364,6 +373,17 @@ def long_tables(company, now):
 		}
 		for o in orders
 	]
+	if old:
+		rows.append(
+			{
+				"kind": "table",
+				"title": _("Tables open from an earlier business day: {0}", context="Resto Today").format(old),
+				"note": _("Close or cancel them on the floor", context="Resto Today"),
+				"minutes": None,
+				"link": {"page": "resto-floor"},
+			}
+		)
+	return rows
 
 
 def late_tickets(now):
@@ -447,6 +467,16 @@ def unpaid_bills(company, now):
 	]
 
 
+SHOWN_DISHES = 5
+
+
+def dish_names(dishes, shown=SHOWN_DISHES):
+	"""The first dishes and how many more: «أ، ب، ج، د، هـ و3 غيرها» (D-330)."""
+	names = [d["item_name"] or d["item_code"] for d in dishes]
+	more = len(names) - shown
+	return "، ".join(names[:shown]) + (" " + _("and {0} more", context="Resto Sold Out").format(more) if more > 0 else "")
+
+
 def prep_run_out():
 	"""A prepared ingredient that ran out while dishes that use it are still on the menu (D-328): the
 	row opens the same question as on the kitchen screen."""
@@ -456,7 +486,7 @@ def prep_run_out():
 		{
 			"kind": "prep",
 			"title": _("{0} ran out of prep").format(s["prep_name"] or s["prep_item"]),
-			"note": _("{0} still on the menu").format("، ".join(d["item_name"] or d["item_code"] for d in s["dishes"])),
+			"note": _("{0} still on the menu").format(dish_names(s["dishes"])),
 			"prep": s,
 			"link": None,
 		}
@@ -536,4 +566,61 @@ def reorder_purchase(company=None):
 	except Exception:
 		frappe.clear_messages()
 		frappe.log_error("Resto Today: reorder purchase defaults")
+	_reorder_supplier(pi)
+	_reorder_rates(pi)
+	try:
+		pi.calculate_taxes_and_totals()
+	except Exception:
+		frappe.clear_messages()
+		frappe.log_error("Resto Today: reorder purchase totals")
 	return pi.as_dict()
+
+
+PARTY_FIELDS = (
+	"supplier",
+	"supplier_name",
+	"supplier_address",
+	"address_display",
+	"contact_person",
+	"contact_display",
+	"contact_email",
+	"contact_mobile",
+)
+
+
+def _reorder_supplier(pi):
+	"""ERPNext puts the first item's default supplier on the invoice. Kept only when every item has
+	that same default supplier; otherwise the manager picks it (D-330)."""
+	defaults = {
+		frappe.db.get_value("Item Default", {"parent": d.item_code, "company": pi.company}, "default_supplier")
+		for d in pi.items
+	}
+	shared = next(iter(defaults)) if len(defaults) == 1 else None
+	if shared:
+		if pi.supplier != shared:
+			pi.supplier = shared
+			pi.supplier_name = frappe.db.get_value("Supplier", shared, "supplier_name")
+		return
+	for field in PARTY_FIELDS:
+		if pi.meta.get_field(field):
+			pi.set(field, None)
+
+
+def _reorder_rates(pi):
+	"""An item with no price from a buying price list is priced at its last purchase rate, or its
+	latest buying price, per stock unit (D-330); the manager checks them before saving."""
+	for d in pi.items:
+		if flt(d.rate):
+			continue
+		rate = flt(frappe.db.get_value("Item", d.item_code, "last_purchase_rate"))
+		if not rate:
+			rate = flt(
+				frappe.db.get_value(
+					"Item Price",
+					{"item_code": d.item_code, "buying": 1, "uom": ("in", (d.stock_uom, "", None))},
+					"price_list_rate",
+					order_by="modified desc",
+				)
+			)
+		if rate:
+			d.rate = rate * flt(d.conversion_factor or 1)

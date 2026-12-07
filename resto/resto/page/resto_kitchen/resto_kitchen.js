@@ -58,8 +58,8 @@ class RestoKitchen {
 		$(this.page.body).html(`<style>${RestoKitchen.css()}</style><div class="rk-prepout"></div><div class="rk-alerts"></div><div class="rk-soldout"></div><div class="rk-board"></div>`);
 		this.$prepout = $(this.page.body).find(".rk-prepout");
 		// A prepared ingredient ran out (D-327): mark the dishes that use it, or not now.
-		this.$prepout.on("click", "[data-prep-mark]", (e) => this.prep_out_act($(e.currentTarget), "suggestion_mark"));
-		this.$prepout.on("click", "[data-prep-later]", (e) => this.prep_out_act($(e.currentTarget), "suggestion_dismiss"));
+		this.$prepout.on("click", "[data-prep-show]", () => this.prep_out_show());
+		this.$prepout.on("click", "[data-prep-later]", (e) => this.prep_out_dismiss($(e.currentTarget)));
 		this.$alerts = $(this.page.body).find(".rk-alerts");
 		this.$soldout = $(this.page.body).find(".rk-soldout");
 		this.late = 20;
@@ -570,33 +570,40 @@ class RestoKitchen {
 			${so.can_mark ? `<button class="btn btn-default btn-sm" data-out-add="1">${__("Sold Out Today")}</button>` : ""}`);
 	}
 
+	// One short line however many ran out (D-330); «عرض» lists them.
 	render_prep_out() {
-		const esc = frappe.utils.escape_html;
-		const can = this.sold_out && this.sold_out.can_mark;
+		const list = this.prep_out || [];
 		this.$prepout.html(
-			(this.prep_out || [])
-				.map(
-					(p) => `<div class="rk-alert orange rk-prep" data-prep="${esc(p.prep_item)}">
-					<div><b>${__('"{0}" ran out of prep.', [esc(p.prep_name || p.prep_item)], "Resto Sold Out")}</b>
-					${__("The dishes that use it: {0}. Make them «Sold Out Today»?", [p.dishes.map((d) => esc(d.item_name)).join("، ")], "Resto Sold Out")}</div>
-					<div class="rk-prep-btns"><button class="btn btn-default btn-sm" data-prep-later="1">${__("Not Now", null, "Resto Sold Out")}</button>
-					${can ? `<button class="btn btn-warning btn-sm" data-prep-mark="1">${__("Sold Out Today")}</button>` : ""}</div></div>`
-				)
-				.join("")
+			list.length
+				? `<div class="rk-alert orange rk-prep"><div>${resto.prep_out.summary(list)}</div>
+				<div class="rk-prep-btns"><button class="btn btn-default btn-sm" data-prep-later="1">${__("Not Now", null, "Resto Sold Out")}</button>
+				<button class="btn btn-warning btn-sm" data-prep-show="1">${__("Show", null, "Resto Sold Out")}</button></div></div>`
+				: ""
 		);
 	}
 
-	async prep_out_act($b, method) {
+	prep_out_show() {
+		resto.prep_out.dialog(this.prep_out || [], {
+			can_mark: this.sold_out && this.sold_out.can_mark,
+			station: this.station,
+			on_answer: (prep_item, state) => {
+				if (state) this.sold_out = state;
+				this.prep_out = (this.prep_out || []).filter((p) => p.prep_item !== prep_item);
+				this.render_sold_out();
+				this.render_prep_out();
+			},
+		});
+	}
+
+	async prep_out_dismiss($b) {
 		if ($b.prop("disabled")) return;
-		$b.closest(".rk-prep").find("button").prop("disabled", true);
+		$b.prop("disabled", true);
 		try {
-			const r = await frappe.xcall(`resto.resto.sold_out.${method}`, { prep_item: $b.closest(".rk-prep").attr("data-prep"), ...(method === "suggestion_mark" ? { station: this.station || null } : {}) });
-			if (r) this.sold_out = r;
-			this.prep_out = (this.prep_out || []).filter((p) => p.prep_item !== $b.closest(".rk-prep").attr("data-prep"));
-			this.render_sold_out();
+			await resto.prep_out.dismiss_all(this.prep_out || []);
+			this.prep_out = [];
 			this.render_prep_out();
 		} finally {
-			$b.closest(".rk-prep").find("button").prop("disabled", false);
+			$b.prop("disabled", false);
 		}
 	}
 

@@ -195,6 +195,14 @@ class TestDailyFollowUp(IntegrationTestCase):
 			frappe.db.set_default(key, "2000-01-01 00:00:00")  # stocked since
 			self.assertTrue(suggested())
 
+			# «ليس الآن» on the one line a screen shows: all it listed; one not out any more is passed.
+			frappe.defaults.clear_default(key)
+			sold_out.suggestion_dismiss_all(json.dumps([prep, "RAW-POTATO"]))
+			self.assertFalse(suggested())
+			# Today lists five dishes and how many more.
+			five = today.dish_names([{"item_code": f"D{i}", "item_name": f"D{i}"} for i in range(8)])
+			self.assertTrue(five.startswith("D0، D1، D2، D3، D4") and "D5" not in five and "3" in five)
+
 			setting(sold_out_suggest=0)
 			self.assertFalse(sold_out.prep_suggestions())
 		finally:
@@ -224,7 +232,7 @@ class TestDailyFollowUp(IntegrationTestCase):
 		table = next(r for r in by_kind["table"] if r["link"]["order"] == long)
 		self.assertGreaterEqual(table["minutes"], 45)
 		self.assertEqual(table["link"]["page"], "resto-floor")
-		self.assertNotIn(asked, [r["link"]["order"] for r in by_kind["table"]])  # opened just now
+		self.assertNotIn(asked, [r["link"].get("order") for r in by_kind["table"]])  # opened just now
 		late = [r for r in by_kind["ticket"] if r["order"] == long]
 		# One row for the order, whatever tickets other tests left open.
 		self.assertEqual(len(late), 1)
@@ -243,6 +251,13 @@ class TestDailyFollowUp(IntegrationTestCase):
 		# A ticket under the threshold is not late.
 		setting(kitchen_late_minutes=60)
 		self.assertFalse([r for r in today.get_attention(fx.COMPANY)["rows"] if r["kind"] == "ticket" and r["order"] == long])
+
+		# A table left open from an earlier business day: one row of how many, not days of minutes.
+		frappe.db.set_value("Resto Order", long, "opened_at", add_to_date(now, days=-3))
+		tables = [r for r in today.get_attention(fx.COMPANY)["rows"] if r["kind"] == "table"]
+		self.assertNotIn(long, [r["link"].get("order") for r in tables])
+		old = [r for r in tables if not r["link"].get("order")]
+		self.assertTrue(len(old) == 1 and old[0]["minutes"] is None and old[0]["link"]["page"] == "resto-floor")
 
 		setting(attention_box=0)
 		self.assertIsNone(today.get_attention(fx.COMPANY))
@@ -271,6 +286,18 @@ class TestDailyFollowUp(IntegrationTestCase):
 		line = next(r for r in pi["items"] if r["item_code"] == item.name)
 		self.assertEqual((flt(line["qty"]), line["warehouse"]), (10, fx.KITCHEN))
 		self.assertFalse(frappe.db.exists("Purchase Invoice", {"name": pi.get("name") or ""}))
+
+		# Priced at the last purchase rate when no buying price list gives one (D-330).
+		if not flt(line["rate"]):
+			frappe.db.set_value("Item", item.name, "last_purchase_rate", 7.5)
+			line = next(r for r in today.reorder_purchase(fx.COMPANY)["items"] if r["item_code"] == item.name)
+			self.assertEqual(flt(line["rate"]), 7.5)
+		# The supplier only when every item has that same default supplier.
+		defaults = {
+			frappe.db.get_value("Item Default", {"parent": r["item_code"], "company": fx.COMPANY}, "default_supplier")
+			for r in pi["items"]
+		}
+		self.assertEqual(pi.get("supplier") or None, next(iter(defaults)) if len(defaults) == 1 else None)
 
 	def test_waste_awaiting_approval(self):
 		before = today.waste_drafts(fx.COMPANY)

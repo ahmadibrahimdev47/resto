@@ -74,6 +74,7 @@ class RestoToday {
 	// Minutes as «1 س 42 د», or «24 د».
 	static duration(m) {
 		m = Math.max(cint(m), 0);
+		if (m >= 1440) return __("{0} d {1} h", [Math.floor(m / 1440), Math.floor(m / 60) % 24], "Resto Today");
 		return m >= 60 ? __("{0} h {1} min", [Math.floor(m / 60), m % 60], "Resto Today") : __("{0} min", [m], "Resto Today");
 	}
 
@@ -91,7 +92,7 @@ class RestoToday {
 				if (r.kind === "prep") {
 					this.att_preps[`p${i}`] = r.prep;
 					return `<div class="rt-att-row" data-prep="p${i}" role="button" tabindex="0">
-						<span><b>${esc(r.title)}</b> · ${esc(r.note)}</span><span class="rt-att-time">${__("Sold Out Today")}?</span></div>`;
+						<span><b>${esc(r.title)}</b> · ${esc(r.note)}</span><span class="rt-att-time">${__("Sold Out Today")}؟</span></div>`;
 				}
 				this.att_links[`r${i}`] = r.link;
 				// No time on the row of tickets left from an earlier day: how many says it.
@@ -133,33 +134,7 @@ class RestoToday {
 
 	prep_out(p) {
 		if (!p) return;
-		const esc = frappe.utils.escape_html;
-		const d = new frappe.ui.Dialog({
-			title: __('"{0}" ran out of prep.', [esc(p.prep_name || p.prep_item)], "Resto Sold Out"),
-			fields: [
-				{
-					fieldname: "html",
-					fieldtype: "HTML",
-					options: `<p>${__("The dishes that use it: {0}. Make them «Sold Out Today»?", [p.dishes.map((x) => esc(x.item_name)).join("، ")], "Resto Sold Out")}</p>`,
-				},
-			],
-			primary_action_label: __("Sold Out Today"),
-			primary_action: () => this.prep_answer(d, "suggestion_mark", p.prep_item),
-			secondary_action_label: __("Not Now", null, "Resto Sold Out"),
-			secondary_action: () => this.prep_answer(d, "suggestion_dismiss", p.prep_item),
-		});
-		d.show();
-	}
-
-	async prep_answer(d, method, prep_item) {
-		d.disable_primary_action();
-		try {
-			await frappe.xcall(`resto.resto.sold_out.${method}`, { prep_item });
-			d.hide();
-			this.load_attention();
-		} finally {
-			d.enable_primary_action();
-		}
+		resto.prep_out.dialog([p], { can_mark: 1, on_answer: () => this.load_attention() });
 	}
 
 	// The items to reorder in a new Purchase Invoice, not saved (D-326): the supplier, the prices, then save.

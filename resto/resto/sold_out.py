@@ -263,3 +263,16 @@ def suggestion_dismiss(prep_item):
 	require_role(KITCHEN, WAITER, CASHIER)
 	_answered(prep_item, _ran_out_row(prep_item))
 	publish("sold_out")
+
+
+@frappe.whitelist(methods=["POST"])
+def suggestion_dismiss_all(prep_items):
+	"""«ليس الآن» on the one line a screen shows (D-330): every ingredient it listed, each until it is
+	stocked again and runs out again. One already answered elsewhere or stocked again is passed."""
+	require_role(KITCHEN, WAITER, CASHIER)
+	items = frappe.parse_json(prep_items) if isinstance(prep_items, str) else prep_items
+	ran_out = {r.item_code: r for r in _ran_out()}
+	for item in items or []:
+		if item in ran_out:
+			_answered(item, ran_out[item])
+	publish("sold_out")

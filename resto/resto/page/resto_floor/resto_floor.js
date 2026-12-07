@@ -267,6 +267,8 @@ const ICON = {
 const dur = (minutes) => {
 	const m = Math.max(cint(minutes), 0);
 	const h = Math.floor(m / 60);
+	// A shift or a table left open for days: days and hours, not «257 h».
+	if (h >= 24) return __("{0} d {1} h", [Math.floor(h / 24), h % 24]);
 	return h ? __("{0} h {1} min", [h, String(m % 60).padStart(2, "0")]) : __("{0} min", [m]);
 };
 const minutes_since = (dt) => (dt ? Math.max(0, Math.floor((Date.now() - frappe.datetime.str_to_obj(dt).getTime()) / 60000)) : 0);
@@ -530,30 +532,35 @@ class RestoFloor {
 	// A prepared ingredient ran out (D-328): the kitchen's question on the floor too, for a kitchen
 	// that works with printers only. Answered on any screen, it goes from all of them.
 	prep_out_banner() {
-		const can = this.floor.sold_out && this.floor.sold_out.can_mark;
-		return (this.floor.prep_out || [])
-			.map(
-				(p) => `<div class="rf-banner" data-prep="${esc(p.prep_item)}"><div>
-					<b>${__('"{0}" ran out of prep.', [esc(p.prep_name || p.prep_item)], "Resto Sold Out")}</b>
-					<span>${__("The dishes that use it: {0}. Make them «Sold Out Today»?", [p.dishes.map((d) => esc(d.item_name)).join("، ")], "Resto Sold Out")}</span></div>
-					<button class="rf-btn" data-prep-act="suggestion_dismiss">${__("Not Now", null, "Resto Sold Out")}</button>
-					${can ? `<button class="rf-btn rf-btn-cancel" data-prep-act="suggestion_mark">${__("Sold Out Today")}</button>` : ""}</div>`
-			)
-			.join("");
+		const list = this.floor.prep_out || [];
+		if (!list.length) return "";
+		// One short line however many ran out (D-330); «عرض» lists them.
+		return `<div class="rf-banner rf-prep-out"><div>${resto.prep_out.summary(list)}</div>
+			<button class="rf-btn" data-prep-act="dismiss_all">${__("Not Now", null, "Resto Sold Out")}</button>
+			<button class="rf-btn rf-btn-cancel" data-prep-act="show">${__("Show", null, "Resto Sold Out")}</button></div>`;
 	}
 
 	async prep_out_act($b) {
+		const list = this.floor.prep_out || [];
+		if ($b.attr("data-prep-act") === "show") {
+			return resto.prep_out.dialog(list, {
+				can_mark: this.floor.sold_out && this.floor.sold_out.can_mark,
+				on_answer: (prep_item, state) => {
+					if (state) this.floor.sold_out = state;
+					this.floor.prep_out = (this.floor.prep_out || []).filter((p) => p.prep_item !== prep_item);
+					this.render_floor();
+					this.mark_sold_out();
+				},
+			});
+		}
 		if ($b.prop("disabled")) return;
-		const $row = $b.closest("[data-prep]");
-		$row.find("button").prop("disabled", true);
+		$b.closest(".rf-prep-out").find("button").prop("disabled", true);
 		try {
-			const r = await frappe.xcall(`resto.resto.sold_out.${$b.attr("data-prep-act")}`, { prep_item: $row.attr("data-prep") });
-			if (r) this.floor.sold_out = r;
-			this.floor.prep_out = (this.floor.prep_out || []).filter((p) => p.prep_item !== $row.attr("data-prep"));
+			await resto.prep_out.dismiss_all(list);
+			this.floor.prep_out = [];
 			this.render_floor();
-			this.mark_sold_out();
 		} catch (e) {
-			$row.find("button").prop("disabled", false);
+			$b.closest(".rf-prep-out").find("button").prop("disabled", false);
 		}
 	}
 
