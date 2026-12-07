@@ -18,6 +18,11 @@ def boot_session(bootinfo):
 		"backup_alert": _backup_alert(alert_for_user),
 	}
 
+	# «مبسطة» (D-314): restaurant staff are shown the restaurant app alone.
+	from resto.resto.edition import apply
+
+	apply(bootinfo)
+
 
 def _backup_alert(alert_for_user):
 	"""The watch never stops the desk from loading (an unreadable folder, say)."""

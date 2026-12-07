@@ -5,6 +5,7 @@
  "engine": "InnoDB",
  "field_order": [
   "company",
+  "operation_edition",
   "selling_price_list",
   "column_break_main",
   "main_warehouse",
@@ -105,6 +106,14 @@
    "label": "Company",
    "options": "Company",
    "reqd": 1
+  },
+  {
+   "default": "Full Edition",
+   "description": "Simplified: restaurant staff see one app, the restaurant, with a short menu grouped by task. Accountants and administrators always see the whole system. Only what is shown changes.",
+   "fieldname": "operation_edition",
+   "fieldtype": "Select",
+   "label": "Operation Edition",
+   "options": "Full Edition\nSimplified Edition"
   },
   {
    "description": "The base selling price list: menu dish prices are read from it, and from the order type's own list below where it has one.",
@@ -698,7 +707,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 16:00:00.000000",
+ "modified": "2026-12-07 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

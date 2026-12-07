@@ -5,6 +5,12 @@ from frappe.utils import cint, flt
 
 
 class RestoSettings(Document):
+	def on_update(self):
+		if self.has_value_changed("operation_edition"):
+			from resto.resto.edition import clear_boot
+
+			clear_boot()
+
 	def validate(self):
 		for field in ("main_warehouse", "kitchen_warehouse"):
 			warehouse = self.get(field)
