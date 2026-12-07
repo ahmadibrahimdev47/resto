@@ -36,9 +36,19 @@ resto.prep_out.dialog = function (list, { can_mark, station, on_answer }) {
 		size: "large",
 		fields: [{ fieldname: "rows", fieldtype: "HTML" }],
 	});
-	const dish = (x, hidden) =>
+	// The dishes unticked per ingredient: kept when another row is answered and the list drawn again.
+	const off = {};
+	const dish = (p, x, hidden) =>
 		`<label class="resto-po-dish${hidden ? " resto-po-more" : ""}"${hidden ? ' style="display:none"' : ""}>
-			<input type="checkbox" data-dish="${esc(x.item_code)}" checked> ${esc(x.item_name || x.item_code)}</label>`;
+			<input type="checkbox" data-dish="${esc(x.item_code)}" ${(off[p.prep_item] || new Set()).has(x.item_code) ? "" : "checked"}> ${esc(x.item_name || x.item_code)}</label>`;
+	// «المحدد: 12 من 45» and «تحديد الكل» / «إلغاء الكل», over all the row's dishes, hidden ones too.
+	const count = ($row) => {
+		const $all = $row.find("[data-dish]");
+		const on = $all.filter(":checked").length;
+		$row.find(".resto-po-count").text(__("Ticked: {0} of {1}", [on, $all.length], "Resto Sold Out"));
+		$row.find(".resto-po-toggle").text(on === $all.length ? __("Untick All", null, "Resto Sold Out") : __("Tick All", null, "Resto Sold Out"));
+		off[$row.attr("data-prep")] = new Set($all.not(":checked").map((n, el) => $(el).attr("data-dish")).get());
+	};
 	const draw = () => {
 		if (!left.length) return d.hide();
 		d.fields_dict.rows.$wrapper.html(
@@ -47,8 +57,9 @@ resto.prep_out.dialog = function (list, { can_mark, station, on_answer }) {
 					const more = p.dishes.length - SHOWN_DISHES;
 					return `<div class="resto-po-row" data-prep="${esc(p.prep_item)}">
 						<div class="resto-po-head"><b>${__('"{0}" ran out of prep.', [esc(p.prep_name || p.prep_item)], "Resto Sold Out")}</b>
-						<span class="text-muted small">${__("Tick the dishes to make «Sold Out Today»", null, "Resto Sold Out")}</span></div>
-						<div class="resto-po-dishes">${p.dishes.map((x, n) => dish(x, n >= SHOWN_DISHES)).join("")}
+						<span class="text-muted small">${__("Tick the dishes to make «Sold Out Today»", null, "Resto Sold Out")}</span>
+						<a href="#" class="resto-po-toggle small"></a><span class="resto-po-count text-muted small"></span></div>
+						<div class="resto-po-dishes">${p.dishes.map((x, n) => dish(p, x, n >= SHOWN_DISHES)).join("")}
 						${more > 0 ? `<a href="#" class="resto-po-all">${__("and {0} more", [more], "Resto Sold Out")}</a>` : ""}</div>
 						<div class="resto-po-btns"><button class="btn btn-default btn-sm" data-act="suggestion_dismiss">${__("Not Now", null, "Resto Sold Out")}</button>
 						${p.can_prep ? `<button class="btn btn-default btn-sm" data-act="prep">${__("Prep", null, "Resto Sold Out")}</button>` : ""}
@@ -61,6 +72,7 @@ resto.prep_out.dialog = function (list, { can_mark, station, on_answer }) {
 			.resto-po-dishes{display:flex;flex-wrap:wrap;gap:4px 14px}.resto-po-dish{margin:0;font-weight:normal;cursor:pointer}
 			.resto-po-btns{display:flex;gap:6px;justify-content:flex-end}</style>`
 		);
+		d.fields_dict.rows.$wrapper.find(".resto-po-row").each((n, el) => count($(el)));
 	};
 	const done = (prep_item, state) => {
 		left.splice(left.findIndex((p) => p.prep_item === prep_item), 1);
@@ -71,6 +83,14 @@ resto.prep_out.dialog = function (list, { can_mark, station, on_answer }) {
 	$w.on("click", ".resto-po-all", (e) => {
 		e.preventDefault();
 		$(e.currentTarget).hide().closest(".resto-po-dishes").find(".resto-po-more").show();
+	});
+	$w.on("change", "[data-dish]", (e) => count($(e.currentTarget).closest("[data-prep]")));
+	$w.on("click", ".resto-po-toggle", (e) => {
+		e.preventDefault();
+		const $row = $(e.currentTarget).closest("[data-prep]");
+		const $all = $row.find("[data-dish]");
+		$all.prop("checked", $all.filter(":checked").length !== $all.length);
+		count($row);
 	});
 	$w.on("click", "[data-act]", async (e) => {
 		const $b = $(e.currentTarget);
