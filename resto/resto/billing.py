@@ -57,8 +57,40 @@ def is_last_part(order, to_bill):
 	return True
 
 
-def build_invoice(order, lines=None):
-	"""An unsaved, fully calculated POS Sales Invoice for the order (or part of it)."""
+def walk_in_customer(order):
+	return frappe.get_cached_value("POS Profile", order.pos_profile, "customer")
+
+
+def _billed_customers(order):
+	"""The customers of the order's bills that still stand."""
+	names = [d.sales_invoice for d in order.invoices if not d.cancelled]
+	if not names:
+		return set()
+	return set(frappe.get_all("Sales Invoice", filters={"name": ("in", names), "docstatus": 1}, pluck="customer"))
+
+
+def bill_customer(order, customer=None):
+	"""The customer of one bill (D-322): one customer per bill, so each one's spend is exact.
+
+	customer: the one chosen on the payment card (the walk-in customer included). Not chosen: the
+	order's customer on its first bill, and the walk-in customer on the bills split after it."""
+	walk_in = walk_in_customer(order)
+	if customer:
+		if customer != walk_in:
+			disabled = frappe.db.get_value("Customer", customer, "disabled")
+			if disabled is None:
+				frappe.throw(_("Customer {0} not found").format(customer))
+			if cint(disabled):
+				frappe.throw(_("Customer {0} is disabled").format(frappe.bold(customer)))
+		return customer
+	if order.customer and order.customer not in _billed_customers(order):
+		return order.customer
+	return walk_in
+
+
+def build_invoice(order, lines=None, customer=None):
+	"""An unsaved, fully calculated POS Sales Invoice for the order (or part of it), to one customer
+	(bill_customer)."""
 	if cint(order.get("staff_meal")):
 		# Taken from stock at cost, with no sale (D-231).
 		frappe.throw(_("A staff meal has no bill: send and post it instead"))
@@ -83,7 +115,7 @@ def build_invoice(order, lines=None):
 	si.ignore_pricing_rule = 1
 	# Same rounding as POSNext uses for this POS Profile.
 	si.disable_rounded_total = cint(profile.get("disable_rounded_total"))
-	si.customer = order.customer or profile.customer
+	si.customer = bill_customer(order, customer)
 	if not si.customer:
 		frappe.throw(_("Set a default customer in POS Profile {0}").format(frappe.bold(order.pos_profile)))
 	si.posting_date = frappe.utils.nowdate()
@@ -342,44 +374,44 @@ def payable_amount(si):
 # --------------------------------------------------------------------------- preview
 
 
-def on_account_customer(order):
+def on_account_customer(order, customer=None):
 	"""The customer the rest of a bill may stay owed by (D-202), or None: only when the POS Profile
-	allows partial payment, and only a named customer (never the profile's walk-in customer)."""
+	allows partial payment, and only a named customer (never the profile's walk-in customer). It is
+	the bill's customer (D-322)."""
 	profile = frappe.get_cached_doc("POS Profile", order.pos_profile)
 	if not cint(profile.get("allow_partial_payment")):
 		return None
-	if not order.customer or order.customer == profile.customer:
-		return None
-	return order.customer
+	return registered_customer(order, customer)
 
 
-def registered_customer(order):
-	"""The order's customer when it is one of the customer list, not the POS Profile's walk-in one."""
-	walk_in = frappe.get_cached_value("POS Profile", order.pos_profile, "customer")
-	return order.customer if order.customer and order.customer != walk_in else None
+def registered_customer(order, customer=None):
+	"""The bill's customer (bill_customer) when it is one of the customer list, not the POS Profile's
+	walk-in one."""
+	customer = bill_customer(order, customer)
+	return customer if customer and customer != walk_in_customer(order) else None
 
 
-def on_account_needs_approval(order):
+def on_account_needs_approval(order, customer=None):
 	"""A cashier leaves a bill on the account of a customer the manager gave no credit limit only with
 	a manager's PIN (D-204): otherwise cash taken could be booked as owed and the drawer still balance."""
 	if has_role():
 		return False
 	from erpnext.selling.doctype.customer.customer import get_credit_limit
 
-	customer = on_account_customer(order)
+	customer = on_account_customer(order, customer)
 	return bool(customer) and flt(get_credit_limit(customer, order.company)) <= 0
 
 
-def check_on_account(order, approver=None, pin=None, owed=None):
+def check_on_account(order, approver=None, pin=None, owed=None, customer=None):
 	profile = frappe.get_cached_doc("POS Profile", order.pos_profile)
 	if not cint(profile.get("allow_partial_payment")):
 		frappe.throw(_("POS Profile {0} does not allow partial payment").format(frappe.bold(order.pos_profile)))
-	customer = on_account_customer(order)
+	customer = on_account_customer(order, customer)
 	if not customer:
 		frappe.throw(_("Choose the customer who owes the rest first (Guests and Customer): not the walk-in customer"))
 	# A customer with a credit limit: ERPNext checks the limit itself on submit. Without one: a
 	# manager's PIN, for this customer and this amount.
-	if on_account_needs_approval(order):
+	if on_account_needs_approval(order, customer):
 		from resto.resto import approval
 
 		approval.approve(
@@ -391,8 +423,16 @@ def check_on_account(order, approver=None, pin=None, owed=None):
 		)
 
 
-def bill_preview(order, lines=None):
-	si = build_invoice(order, lines)
+def bill_preview(order, lines=None, customer=None):
+	si = build_invoice(order, lines, customer)
+	# From here on the bill's customer is the one the invoice was built for.
+	customer = si.customer
+	registered = registered_customer(order, customer)
+	on_account = on_account_customer(order, customer)
+	if registered and registered != order.customer:
+		phone = frappe.db.get_value("Customer", registered, "mobile_no")
+	else:
+		phone = order.phone
 	service_account = get_settings().service_charge_account
 	service = sum(flt(t.tax_amount_after_discount_amount) for t in si.taxes if t.account_head == service_account)
 	taxes = [
@@ -433,15 +473,20 @@ def bill_preview(order, lines=None):
 		"stock_warning": packaging.check_stock(si, throw=False),
 		"currency": si.currency,
 		"allow_partial_payment": cint(frappe.get_cached_value("POS Profile", order.pos_profile, "allow_partial_payment")),
-		"on_account_customer": on_account_customer(order),
-		# A customer of the customer list (not the walk-in one): the card says which (D-317).
-		"registered_customer": registered_customer(order),
-		"customer_phone": order.phone,
-		"on_account_needs_approval": on_account_needs_approval(order) if on_account_customer(order) else False,
+		"on_account_customer": on_account,
+		# The bill's customer (D-322); a customer of the customer list (not the walk-in one): the card
+		# says which (D-317).
+		"customer": customer,
+		"customer_name": frappe.db.get_value("Customer", customer, "customer_name") if registered else None,
+		"walk_in_customer": walk_in_customer(order),
+		"registered_customer": registered,
+		"customer_phone": phone,
+		# A part of the order (split, or the rest after a part): its customer is chosen for this bill
+		# only, not changed on the order.
+		"per_bill": int(bool(lines) or any(not d.cancelled for d in order.invoices)),
+		"on_account_needs_approval": on_account_needs_approval(order, customer) if on_account else False,
 		# The debtor's own name, as the receipt prints it (the order's typed name may differ).
-		"on_account_customer_name": frappe.db.get_value("Customer", on_account_customer(order), "customer_name")
-		if on_account_customer(order)
-		else None,
+		"on_account_customer_name": frappe.db.get_value("Customer", on_account, "customer_name") if on_account else None,
 		# Only the methods of the payment sources, when Resto Settings lists them (D-316).
 		"payment_modes": [
 			{"mode_of_payment": p.mode_of_payment, "type": p.type, "default": cint(p.default)}
@@ -479,13 +524,14 @@ def _by_mode(payments):
 	return out
 
 
-def settle(order, payments, lines=None, expected=None, request_id=None, on_account=0, approver=None, pin=None):
+def settle(order, payments, lines=None, expected=None, request_id=None, on_account=0, approver=None, pin=None, customer=None):
 	"""Create and submit the POS Sales Invoice, then mark the billed lines.
 
 	expected: the amount the cashier saw; if the bill changed meanwhile (another device voided an
 	item or gave a discount) nothing is billed. request_id: a retry of the same click returns the
 	invoice already made instead of billing twice. on_account: what is not paid stays owed by the
-	order's customer (D-202); without it the payments must cover the bill.
+	bill's customer (D-202); without it the payments must cover the bill. customer: the bill's
+	customer as the payment card showed it (bill_customer, D-322).
 	"""
 	require_role(CASHIER)
 	settings = get_settings()
@@ -517,7 +563,7 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 			)
 		)
 
-	si = build_invoice(order, lines)
+	si = build_invoice(order, lines, customer)
 	# A packaging or consumable short in stock is named now, before the payment (D-224).
 	packaging.check_stock(si)
 	unsent = [d.item_name for d in order.items if d.name in si.flags.resto_lines and d.kitchen_status == "Not Sent"]
@@ -535,7 +581,7 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 		)
 	if cint(on_account):
 		# After the bill is known to be the one shown: the amount left owed is the one approved.
-		check_on_account(order, approver, pin, max(payable - _sent_total(payments), 0))
+		check_on_account(order, approver, pin, max(payable - _sent_total(payments), 0), si.customer)
 	allowed = sources.bill_modes([p.mode_of_payment for p in si.payments])
 	refused = [m for m, amount in _by_mode(payments).items() if amount and m not in allowed]
 	if refused:

@@ -1714,10 +1714,12 @@ def post_cooked_waste(order, lines):
 
 
 @frappe.whitelist()
-def get_bill(order, lines=None):
+def get_bill(order, lines=None, customer=None):
+	"""customer: the bill's customer chosen on the payment card (D-322); none: the order's on its first
+	bill, the walk-in customer after it."""
 	require_role(WAITER, CASHIER)
 	doc = frappe.get_doc("Resto Order", order)
-	return billing.bill_preview(doc, _loads(lines))
+	return billing.bill_preview(doc, _loads(lines), customer or None)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1757,9 +1759,13 @@ def request_bill(order):
 
 
 @frappe.whitelist(methods=["POST"])
-def settle(order, payments, lines=None, expected=None, request_id=None, on_account=0, approver=None, pin=None, free_table=0):
+def settle(
+	order, payments, lines=None, expected=None, request_id=None, on_account=0, approver=None, pin=None, free_table=0, customer=None
+):
 	"""free_table: «Pay and Free the Table» (D-294): the payment that closes a dine-in order frees its
-	table too; without it the table stays taken, paid, until it is freed."""
+	table too; without it the table stays taken, paid, until it is freed. customer: the bill's customer
+	(D-322), as get_bill showed it."""
+	customer = customer or None
 	require_role(CASHIER)
 	# A retried click after the last payment closed the order gets the same invoice back.
 	doc = _get_order(order, statuses=None if request_id else ACTIVE)
@@ -1768,7 +1774,7 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 	if cint(on_account) and expected not in (None, ""):
 		# Refused before anything goes to the kitchen; the amount left owed is the one approved.
 		owed = max(flt(expected) - billing._sent_total(_loads(payments, [])), 0)
-		billing.check_on_account(doc, approver, pin, owed)
+		billing.check_on_account(doc, approver, pin, owed, customer)
 	if doc.order_type != "Dine In" and any(d.kitchen_status == "Not Sent" for d in doc.active_lines()):
 		# Takeaway and delivery can be paid first; the kitchen still gets the order.
 		# Held dishes too, in the same send (one send of the order: no "Addition" on them).
@@ -1788,6 +1794,7 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 		on_account=on_account,
 		approver=approver,
 		pin=pin,
+		customer=customer,
 	)
 	return _settle_result(doc, si)
 

@@ -1611,7 +1611,7 @@ class RestoFloor {
 
 	// What the dialog saves, or null when it must stay open (a new customer still to finish, a choice
 	// still to make). Nothing is ever sent to the walk-in customer while something was typed.
-	async customer_values(d, v) {
+	async customer_values(d, v, for_bill) {
 		const st = d.resto_customer;
 		const out = { ...v };
 		delete out.customer_box;
@@ -1627,6 +1627,11 @@ class RestoFloor {
 			}
 			st.open_new("", typed);
 			frappe.show_alert({ message: __("A new phone: enter the customer's name, then Save and Choose"), indicator: "blue" });
+			return null;
+		}
+		if (typed && for_bill) {
+			st.open_new(typed, "");
+			frappe.show_alert({ message: __("Enter the phone if there is one, then Save and Choose"), indicator: "blue" });
 			return null;
 		}
 		if (typed) {
@@ -4465,9 +4470,10 @@ class RestoFloor {
 	// Payment (D-214): the bill on one side; on the other the methods, quick amounts and a keypad.
 	// Each method holds one amount; several methods make a split payment. The server checks it all
 	// again (settle), with the amount the cashier saw.
-	async pay(lines) {
+	// customer: this bill's customer (D-322), chosen on the card; none: the order's on its first bill.
+	async pay(lines, customer) {
 		const o = this.order;
-		const bill = await call("get_bill", { order: o.name, lines: lines ? JSON.stringify(lines) : null }, true);
+		const bill = await call("get_bill", { order: o.name, lines: lines ? JSON.stringify(lines) : null, customer: customer || null }, true);
 		// A packaging or consumable short in stock: said before the money is taken (D-224).
 		if (bill.stock_warning) frappe.msgprint({ message: bill.stock_warning, indicator: "orange", title: __("Stock") });
 		const modes = bill.payment_modes;
@@ -4519,13 +4525,14 @@ class RestoFloor {
 			<div class="rf-root rf-pay">
 				<section class="rf-pbill">
 					<div class="rf-muted">${where} · ${esc(o.name)}</div>
+					${bill.per_bill ? `<div class="rf-muted small">${__("This bill's customer: each bill of a split has its own")}</div>` : ""}
 					${
 						bill.registered_customer
-							? `<div class="rf-pcust"><div class="rf-pcwho"><b>${esc(bill.on_account_customer_name || o.customer_name || bill.registered_customer)}</b>
+							? `<div class="rf-pcust"><div class="rf-pcwho"><b>${esc(bill.customer_name || bill.registered_customer)}</b>
 								<small><span class="rf-cbadge g">${__("Registered Customer")}</span>${bill.customer_phone ? ` <bdi dir="ltr">${esc(bill.customer_phone)}</bdi>` : ""}</small></div>
 								<span class="rf-spacer"></span><button class="rf-btn rf-sm" data-p="customer">${__("Change Customer")}</button></div>`
 							: `<div class="rf-pcust"><div class="rf-pcwho"><b>${__("Walk-in Customer")}</b>
-								<small>${o.customer_name ? `${__("Name on the order: {0}", [esc(o.customer_name)])} ` : ""}<span class="rf-cbadge">${__("Not Registered")}</span></small></div>
+								<small>${o.customer_name && !bill.per_bill ? `${__("Name on the order: {0}", [esc(o.customer_name)])} ` : ""}<span class="rf-cbadge">${__("Not Registered")}</span></small></div>
 								<span class="rf-spacer"></span><button class="rf-btn rf-sm rf-btn-p" data-p="register">${__("Register as a Customer")}</button>
 								<button class="rf-btn rf-sm" data-p="customer">${__("Change Customer")}</button></div>`
 					}
@@ -4675,6 +4682,8 @@ class RestoFloor {
 						request_id,
 						on_account: owed ? 1 : 0,
 						free_table: free_table ? 1 : 0,
+						// The customer the card showed: the server bills exactly that one (D-322).
+						customer: bill.customer,
 						...ok,
 					},
 					false, // the button shows it is saving; the window is not greyed out
@@ -4732,6 +4741,8 @@ class RestoFloor {
 			if (busy()) return;
 			d.hide();
 			if (p === "split") return this.split();
+			// A part of the order: its customer is this bill's only (D-322); the whole bill: the order's.
+			if (bill.per_bill) return this.bill_customer_dialog(lines, bill, p === "register");
 			if (p === "customer") return this.edit_info();
 			if (p === "register") return this.register_customer(lines);
 		});
@@ -4763,6 +4774,37 @@ class RestoFloor {
 		d.$wrapper.on("hidden.bs.modal", () => (this._paying = false));
 		d.show();
 		setTimeout(() => d.$wrapper.find(".modal-content").attr("tabindex", -1).trigger("focus"), 200);
+	}
+
+	// One bill's customer (D-322): a split bill goes to one customer, chosen here, so each customer's
+	// spend is exact. The order and its other bills keep theirs. Closed: back to the payment as it was.
+	bill_customer_dialog(lines, bill, adding) {
+		const now = bill.registered_customer ? { customer: bill.registered_customer, customer_name: bill.customer_name, phone: bill.customer_phone } : {};
+		let chosen = false;
+		const d = new frappe.ui.Dialog({
+			title: __("Customer of This Bill"),
+			fields: [
+				...this.customer_fields({}, false),
+				{
+					fieldname: "hint",
+					fieldtype: "HTML",
+					options: `<p class="text-muted">${__("Only this bill goes to the customer chosen here; the order and its other bills keep theirs.")}</p>`,
+				},
+			],
+			primary_action_label: __("Choose and Pay", null, "Resto Customer"),
+			primary_action: async (v) => {
+				const values = await this.customer_values(d, v, true);
+				if (!values) return;
+				chosen = true;
+				d.hide();
+				this.pay(lines, values.customer || bill.walk_in_customer);
+			},
+		});
+		d.onhide = () => {
+			if (!chosen) this.pay(lines, bill.customer);
+		};
+		d.show();
+		this.bind_customer(d, now, !!adding);
 	}
 
 	// Paid: the real invoice number, the change, what is left owed, and the receipt.
