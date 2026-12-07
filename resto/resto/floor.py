@@ -143,12 +143,25 @@ def get_floor():
 		else {}
 	)
 	last_served = _last_served([o.name for o in orders if o.order_type == "Dine In"])
+	billed = (
+		set(
+			frappe.get_all(
+				"Resto Order Invoice",
+				filters={"parenttype": "Resto Order", "parent": ("in", [o.name for o in orders]), "cancelled": 0},
+				pluck="parent",
+			)
+		)
+		if orders
+		else set()
+	)
 	for o in orders:
 		ready, dishes, unsent, sent_qty, progress_qty, ready_qty, lines, served = counts.get(o.name) or (0,) * 8
 		o.ready_count = cint(ready)
 		o.sent_qty, o.progress_qty, o.ready_qty = flt(sent_qty), flt(progress_qty), flt(ready_qty)
 		o.dishes = flt(dishes)
 		o.unsent_count = cint(unsent)
+		# What the card's menu may cancel without opening the order (D-320).
+		o.quick = _quick_state(cint(lines), cint(unsent), o.name in billed)
 		o.waiter_name = frappe.utils.get_fullname(o.waiter) if o.waiter else ""
 		o.minutes = int((now - get_datetime(o.opened_at)).total_seconds() // 60) if o.opened_at else 0
 		_set_served_state(o, cint(lines), cint(served), last_served.get(o.name), now)
@@ -1611,6 +1624,50 @@ def cancel_order(order, reason=None, cooked=None, approver=None, pin=None):
 		if d.name in cooked:
 			_waste_for_void(doc, d, reason, cooked[d.name])
 	return doc.name
+
+
+def _quick_state(lines, unsent, billed):
+	"""«empty»: nothing on it; «unsent»: nothing reached the kitchen or a bill; «open»: the order is
+	opened to cancel it, where the cooked dishes are asked about (D-320)."""
+	if billed:
+		return "open"
+	if not lines:
+		return "empty"
+	return "unsent" if unsent == lines else "open"
+
+
+def _order_quick_state(doc):
+	live = [d for d in doc.items if d.kitchen_status != "Void"]
+	return _quick_state(
+		len(live), sum(1 for d in live if d.kitchen_status == "Not Sent"), any(not d.cancelled for d in doc.invoices)
+	)
+
+
+@frappe.whitelist()
+def quick_cancel_data(order):
+	"""What the card's «Cancel Order» confirms: the dishes, and whether a reason is asked."""
+	require_role(WAITER, CASHIER)
+	doc = frappe.get_doc("Resto Order", order)
+	return {
+		"state": _order_quick_state(doc),
+		"items": [{"item_name": d.item_name, "qty": flt(d.qty)} for d in doc.items if d.kitchen_status != "Void"],
+		"reasons_required": int(reasons_required()),
+	}
+
+
+@frappe.whitelist(methods=["POST"])
+def quick_cancel(order, reason=None):
+	"""Cancel from the floor card (D-320), as from inside the order (cancel_order, logged the same way):
+	an empty order with no reason; an order whose dishes were never sent with the reason the settings
+	ask for. One sent to the kitchen or billed is opened to cancel it."""
+	require_role(WAITER, CASHIER)
+	doc = _get_order(order)
+	state = _order_quick_state(doc)
+	if state == "open":
+		frappe.throw(_("Dishes of this order were sent to the kitchen or billed: open the order to cancel it"))
+	if state == "empty":
+		reason = (reason or "").strip() or _("Empty order")
+	return cancel_order(order, reason=reason)
 
 
 @frappe.whitelist(methods=["POST"])

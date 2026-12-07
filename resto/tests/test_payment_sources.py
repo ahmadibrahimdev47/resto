@@ -234,6 +234,29 @@ class TestPaymentSources(IntegrationTestCase):
 		floor.cancel_order(order, "")
 		self.assertEqual(frappe.db.get_value("Resto Order", order, "status"), "Cancelled")
 
+	def test_quick_cancel_from_the_card(self):
+		"""D-320: an empty order with no reason, an unsent one as the settings ask, a sent one never."""
+		empty = floor.create_order(order_type="Takeaway", customer_name="Empty Card")
+		self.assertEqual(floor.quick_cancel_data(empty)["state"], "empty")
+		floor.quick_cancel(empty)
+		self.assertEqual(frappe.db.get_value("Resto Order", empty, ["status", "cancel_reason"]), ("Cancelled", "Empty order"))
+
+		unsent = floor.create_order(order_type="Takeaway", customer_name="Unsent Card")
+		floor.add_items(unsent, json.dumps([{"item_code": "DISH-FRIES", "qty": 2}]))
+		data = floor.quick_cancel_data(unsent)
+		self.assertEqual((data["state"], [i["qty"] for i in data["items"]]), ("unsent", [2]))
+		self.assertRaises(frappe.ValidationError, floor.quick_cancel, unsent, "")
+		self.settings(require_reasons=0)
+		floor.quick_cancel(unsent, "")
+		self.assertEqual(frappe.db.get_value("Resto Order", unsent, "status"), "Cancelled")
+
+		sent = floor.create_order(order_type="Takeaway", customer_name="Sent Card")
+		floor.add_items(sent, json.dumps([{"item_code": "DISH-FRIES", "qty": 1}]))
+		floor.send_to_kitchen(sent)
+		self.assertEqual(floor.quick_cancel_data(sent)["state"], "open")
+		self.assertRaises(frappe.ValidationError, floor.quick_cancel, sent, "changed their mind")
+		self.assertNotEqual(frappe.db.get_value("Resto Order", sent, "status"), "Cancelled")
+
 	def test_the_settings_check_the_sources(self):
 		frappe.set_user("Administrator")
 		s = frappe.get_single("Resto Settings")

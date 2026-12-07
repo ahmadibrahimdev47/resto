@@ -355,6 +355,8 @@ class RestoFloor {
 	make() {
 		// The screen draws its own header (D-214): Frappe's page title bar is hidden on this page.
 		$(this.wrapper).addClass("rf-page");
+		// The card menu (D-320): bound once on the page, the cards are drawn again on every refresh.
+		this.bind_card_menu();
 		$(this.page.body).html(`
 			<style>${RestoFloor.css()}</style>
 			<div class="rf-root">
@@ -1171,7 +1173,155 @@ class RestoFloor {
 			body = `<span class="rf-tsub">${seats}</span><span class="rf-tfoot rf-thint">${__("Tap to open an order")}</span>`;
 		}
 		return `<button class="rf-tbl ${t.status} ${t.shape === "Round" ? "round" : ""}" data-table="${esc(t.name)}" style="${pos}">
-			<div class="rf-ttop"><b class="rf-tname">${esc(t.name)}</b><span class="rf-spacer"></span><span class="rf-st">${label}</span></div>${body}</button>`;
+			<div class="rf-ttop"><b class="rf-tname">${esc(t.name)}</b><span class="rf-spacer"></span><span class="rf-st">${label}</span>${o ? this.more_button(o) : ""}</div>${body}</button>`;
+	}
+
+	// ------------------------------------------------------------------ card menu (D-320)
+
+	// «⋯» on a table card or a running order: quick actions without opening the order. The same menu
+	// opens on a right click and on a long press. A span, not a button: the card is a button.
+	more_button(o) {
+		return `<span class="rf-tmore" role="button" tabindex="0" data-more="${esc(o.name)}" title="${__("Quick Actions")}" aria-label="${__("Quick Actions")}">${ICON.more}</span>`;
+	}
+
+	// Bound once on the page: the cards are drawn again on every refresh.
+	bind_card_menu() {
+		if (this._card_menu_bound) return;
+		this._card_menu_bound = true;
+		const body = this.page.body[0] || this.page.body;
+		const order_of = (el) => {
+			const $c = $(el).closest("[data-more], .rf-tbl, .rf-orow");
+			const name = $c.attr("data-more") || $c.find("[data-more]").attr("data-more");
+			return name ? this.find_floor_order(name) : null;
+		};
+		// Before the card's own click (capture): the ⋯ opens the menu, not the order.
+		body.addEventListener(
+			"click",
+			(e) => {
+				const more = e.target.closest && e.target.closest(".rf-tmore");
+				if (!more) return;
+				e.preventDefault();
+				e.stopPropagation();
+				const o = order_of(more);
+				if (o) this.card_menu(o);
+			},
+			true
+		);
+		body.addEventListener(
+			"keydown",
+			(e) => {
+				if ((e.key === "Enter" || e.key === " ") && e.target.classList && e.target.classList.contains("rf-tmore")) {
+					e.preventDefault();
+					e.stopPropagation();
+					const o = order_of(e.target);
+					if (o) this.card_menu(o);
+				}
+			},
+			true
+		);
+		$(body).on("contextmenu", ".rf-tbl, .rf-orow", (e) => {
+			const o = order_of(e.currentTarget);
+			if (!o) return;
+			e.preventDefault();
+			this.card_menu(o);
+		});
+		// A long press on a touch screen; the tap that ends it does not open the order.
+		let timer = null;
+		let fired = false;
+		$(body).on("touchstart", ".rf-tbl, .rf-orow", (e) => {
+			const o = order_of(e.currentTarget);
+			fired = false;
+			clearTimeout(timer);
+			if (!o) return;
+			timer = setTimeout(() => {
+				fired = true;
+				this.card_menu(o);
+			}, 550);
+		});
+		$(body).on("touchmove touchcancel", ".rf-tbl, .rf-orow", () => clearTimeout(timer));
+		$(body).on("touchend", ".rf-tbl, .rf-orow", (e) => {
+			clearTimeout(timer);
+			if (fired) {
+				e.preventDefault();
+				fired = false;
+			}
+		});
+	}
+
+	find_floor_order(name) {
+		const f = this.floor || {};
+		return (
+			(f.orders || []).find((o) => o.name === name) ||
+			(f.halls || []).flatMap((h) => h.tables).map((t) => t.order).find((o) => o && o.name === name) ||
+			null
+		);
+	}
+
+	// The menu's entries: [label, action, class, line under it]. One list, so more can be added later.
+	card_actions(o) {
+		const r = this.floor.roles;
+		const open = async (then) => {
+			await this.load_order(o.name);
+			if (then && this.order && this.order.name === o.name) then();
+		};
+		const acts = [[__("Open Order"), () => open()]];
+		if (o.order_type === "Dine In" && o.resto_table && !o.rebill) {
+			acts.push([__("Move to Table"), () => open(() => this.move())], [__("Merge Table Into This"), () => open(() => this.merge())]);
+		}
+		if (r.waiter || r.cashier || r.manager) {
+			if (o.quick === "empty") {
+				acts.push([__("Cancel the Empty Order"), () => this.quick_cancel(o), "rf-danger", __("Nothing is on it: the table is freed at once.")]);
+			} else if (o.quick === "unsent") {
+				acts.push([__("Cancel Order"), () => this.quick_cancel(o), "rf-danger", __("Nothing was sent to the kitchen or billed.")]);
+			} else {
+				acts.push([__("Open the Order to Cancel"), () => open(() => this.cancel()), "", __("Dishes were sent to the kitchen or billed: what was cooked is asked inside.")]);
+			}
+		}
+		return acts;
+	}
+
+	card_menu(o) {
+		const title = o.order_type === "Dine In" && o.resto_table ? __("Table {0}", [esc(o.resto_table)], "Resto") : o.order_no ? __("Order {0}", [o.order_no], "Resto") : esc(o.name);
+		this.menu_dialog(title, this.card_actions(o));
+	}
+
+	// Cancel from the card (D-320): logged as a cancel from inside the order.
+	async quick_cancel(o) {
+		const data = await frappe.xcall("resto.resto.floor.quick_cancel_data", { order: o.name });
+		const done = async (reason) => {
+			await call("quick_cancel", { order: o.name, reason: reason || "" }, true);
+			frappe.show_alert({ message: __("Order {0} cancelled", [esc(o.name)]), indicator: "green" });
+			this.refresh();
+		};
+		if (data.state === "empty") {
+			return frappe.confirm(
+				o.resto_table ? __("Cancel the empty order {0} and free table {1}?", [esc(o.name), esc(o.resto_table)]) : __("Cancel the empty order {0}?", [esc(o.name)]),
+				() => done()
+			);
+		}
+		if (data.state !== "unsent") {
+			// Sent to the kitchen or billed since the floor was drawn.
+			await this.load_order(o.name);
+			return this.cancel();
+		}
+		const d = new frappe.ui.Dialog({
+			title: __("Cancel Order"),
+			fields: [
+				{
+					fieldname: "items",
+					fieldtype: "HTML",
+					options: `<p>${__("These dishes were not sent to the kitchen; nothing goes to waste:")}</p>
+						<ul>${data.items.map((i) => `<li>${esc(i.item_name)} × ${fmt_qty(i.qty)}</li>`).join("")}</ul>`,
+				},
+				{ fieldname: "reason", fieldtype: "Data", label: __("Reason"), reqd: data.reasons_required ? 1 : 0 },
+			],
+			primary_action_label: __("Cancel Order"),
+			primary_action: async (v) => {
+				await done(v.reason);
+				d.hide();
+			},
+		});
+		d.show();
 	}
 
 	// Where an order's sent dishes are (D-267), by dish count, in the colors of the order's own line
@@ -1193,7 +1343,7 @@ class RestoFloor {
 		const who = o.staff_meal ? esc(o.staff_for || "") : [esc(o.customer_name || __("Walk-in", null, "Resto")), o.phone ? `<bdi dir="ltr">${esc(o.phone)}</bdi>` : ""].filter(Boolean).join(" · ");
 		return `<button class="rf-orow ${o.status === "Bill Requested" ? "bill" : ""}" data-order="${esc(o.name)}">
 			<div class="rf-orow1"><span class="rf-st k-${kind}">${o.staff_meal ? __("Staff Meal", null, "Resto") : __(o.order_type, null, "Resto")}</span><b>${o.order_no ? __("Order {0}", [o.order_no], "Resto") : esc(o.name)}</b>${o.order_no ? `<small class="rf-muted">${esc(o.name)}</small>` : ""}
-				<span class="rf-spacer"></span>${o.staff_meal ? "" : `<b>${money(o.bill_grand_total || o.net_total)}</b>`}</div>
+				<span class="rf-spacer"></span>${o.staff_meal ? "" : `<b>${money(o.bill_grand_total || o.net_total)}</b>`}${this.more_button(o)}</div>
 			<div class="rf-orow2"><span>${who}</span>
 				${o.delivery_status ? `<span>· ${__(o.delivery_status, null, "Resto")}</span>` : ""}
 				${o.status === "Bill Requested" ? `<span class="rf-warn">· ${__("Bill Requested")}</span>` : ""}
@@ -4761,6 +4911,9 @@ class RestoFloor {
 		.rf-tbl.round { border-radius:28px; }
 		.rf-ttop, .rf-tfoot { display:flex; align-items:center; gap:8px; width:100%; }
 		.rf-ttop { flex-wrap:wrap; row-gap:4px; }
+		.rf-tmore { display:inline-flex; align-items:center; justify-content:center; width:34px; height:34px; margin:-6px -6px -6px 0; border-radius:10px; color:var(--rf-muted); cursor:pointer; }
+		.rf-tmore:hover, .rf-tmore:focus { background:var(--rf-line2); color:inherit; outline:none; }
+		.rf-tmore svg { width:20px; height:20px; }
 		.rf-tbl { min-width:0; }
 		.rf-main { container-type:inline-size; }
 		@container (max-width:1180px) { .rf-side { width:260px; } }
