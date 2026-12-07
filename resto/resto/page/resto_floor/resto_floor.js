@@ -4995,7 +4995,8 @@ class RestoFloor {
 		.rf-tbl.round { border-radius:28px; }
 		.rf-ttop, .rf-tfoot { display:flex; align-items:center; gap:8px; width:100%; }
 		.rf-ttop { flex-wrap:wrap; row-gap:4px; }
-		.rf-tmore { display:inline-flex; align-items:center; justify-content:center; width:34px; height:34px; margin:-6px -6px -6px 0; border-radius:10px; color:var(--rf-muted); cursor:pointer; }
+		.rf-tmore { position:absolute; top:8px; inset-inline-end:8px; display:inline-flex; align-items:center; justify-content:center; width:30px; height:30px; border-radius:10px; color:var(--rf-muted); cursor:pointer; }
+		.rf-tbl:has(.rf-tmore) .rf-ttop, .rf-orow:has(.rf-tmore) .rf-orow1 { padding-inline-end:30px; }
 		.rf-tmore:hover, .rf-tmore:focus { background:var(--rf-line2); color:inherit; outline:none; }
 		.rf-tmore svg { width:20px; height:20px; }
 		.rf-tbl { min-width:0; }
@@ -5039,6 +5040,8 @@ class RestoFloor {
 		.rf-orow { all:unset; box-sizing:border-box; cursor:pointer; display:flex; flex-direction:column; gap:6px; padding:14px 16px; border-bottom:1px solid var(--rf-line2); }
 		.rf-orow1, .rf-orow2 { display:flex; align-items:center; gap:8px; }
 		.rf-orow1 { font-size:15px; } .rf-orow2 { font-size:13px; color:var(--rf-muted); flex-wrap:wrap; }
+		.rf-orow { position:relative; }
+		.rf-orow1 { flex-wrap:wrap; row-gap:4px; } .rf-orow1 > * { white-space:nowrap; }
 		.rf-st.k-takeaway { background:var(--rf-acc-soft); color:var(--rf-acc-ink); }
 		.rf-st.k-delivery { background:var(--rf-blue-soft); color:var(--rf-blue-ink); }
 		.rf-st.k-rebill { background:var(--rf-red-soft); color:var(--rf-red-ink); }
@@ -5084,7 +5087,7 @@ class RestoFloor {
 		.rf-pt-serve svg { width:20px; height:20px; }
 		@media (max-width: 575px) { .rf-menu-cols { grid-template-columns:1fr; } }
 		.rf-acting [data-act] { opacity:.6; pointer-events:none; }
-		.rf-unsent { display:inline-flex; align-self:flex-start; height:22px; align-items:center; padding:0 8px; border-radius:999px; font-size:12px; font-weight:700;
+		.rf-unsent { display:inline-flex; align-self:flex-start; min-height:22px; line-height:1.35; align-items:center; padding:2px 8px; border-radius:11px; font-size:12px; font-weight:700;
 			background:var(--rf-acc-soft); color:var(--rf-acc-ink); }
 		.rf-orow.bill { background:var(--rf-amber-soft); }
 		.rf-pack { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:4px 0; }
