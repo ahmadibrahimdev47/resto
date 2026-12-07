@@ -162,3 +162,49 @@ class TestTodayBoard(IntegrationTestCase):
 		self.assertEqual(expenses["count"], len([n for n in names if n]))
 		self.assertEqual(board["drawer"]["count"], frappe.db.count("Resto Shift", {"status": "Open", "company": fx.COMPANY}))
 		self.assertEqual(board["from_date"], nowdate())
+
+
+class TestReportsHub(IntegrationTestCase):
+	"""«التقارير» (D-306): every restaurant report, once, with its question; only what the user may open."""
+
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		fx.ensure_setup()
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+
+	def test_every_restaurant_report_is_on_the_hub_once(self):
+		from resto.resto import reports_hub
+
+		listed = [name for _group, reports in reports_hub.GROUPS for name, _q in reports]
+		self.assertEqual(len(listed), len(set(listed)))
+		ours = set(frappe.get_all("Report", filters={"module": "Resto", "disabled": 0}, pluck="name"))
+		self.assertEqual(ours - set(listed), set(), "a restaurant report missing from the hub")
+		for name in listed:
+			self.assertTrue(frappe.db.exists("Report", name), name)
+
+	def test_each_user_sees_only_the_reports_they_may_open(self):
+		from resto.resto import reports_hub
+
+		frappe.set_user(user_with("Resto Manager"))
+		shown = {r["report"] for g in reports_hub.get_reports() for r in g["reports"]}
+		self.assertIn("Resto Daily Sales", shown)
+		for name in shown:
+			self.assertTrue(frappe.get_doc("Report", name).is_permitted(), name)
+		for role in ("Resto Cashier", "Resto Waiter", "Resto Kitchen"):
+			with self.subTest(role=role):
+				frappe.set_user(user_with(role))
+				self.assertFalse(frappe.get_doc("Page", "resto-reports").is_permitted())
+				self.assertEqual(reports_hub.get_reports(), [])
+		frappe.set_user(user_with("Accounts User"))
+		shown = {r["report"] for g in reports_hub.get_reports() for r in g["reports"]}
+		self.assertIn("Resto Daily Profit and Loss", shown)
+		self.assertNotIn("Resto Daily Sales", shown)
+
+	def test_the_sidebar_opens_the_hub_and_the_day_board(self):
+		from resto.tests.test_role_links import links
+
+		pages = {i["link_to"] for i in links() if i.get("link_type") == "Page"}
+		self.assertTrue({"resto-today", "resto-reports"} <= pages)

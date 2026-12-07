@@ -1,0 +1,74 @@
+"""«التقارير» (D-306): every restaurant report in one page, grouped by what it is about, each with
+the one question it answers. A user sees only the reports they may open."""
+
+import frappe
+from frappe import _
+
+# (group, [(report, the question it answers)]), in the order the page shows them.
+GROUPS = (
+	(
+		"Sales",
+		(
+			("Resto Daily Sales", "How much did I sell each day, and how was it paid?"),
+			("Resto Orders Register", "Which orders were served, and how was each one paid?"),
+			("Resto Sales Analysis", "Which dishes, hours and order types bring in the sales?"),
+			("Resto Menu Engineering", "Which dishes sell well and earn well, and which need a rethink?"),
+			("Resto Demand Patterns", "Which dishes sell on which days and at which hours?"),
+			("Resto Table Analysis", "How busy are the tables, and how long do guests stay?"),
+			("Resto Customer Insights", "Who are the regular customers, and how much do they spend?"),
+			("Resto Kitchen Times", "How long does the kitchen take to get the orders out?"),
+			("Resto Voids and Discounts", "What was voided, discounted or given free, and by whom?"),
+		),
+	),
+	(
+		"Purchases",
+		(
+			("Resto Daily Purchases", "What did I buy each day, from whom, and for how much?"),
+			("Resto Purchase Price Changes", "Which purchase prices went up, and which recipes do they hit?"),
+			("Accounts Payable Summary", "How much do I owe each supplier?"),
+		),
+	),
+	(
+		"Stock",
+		(
+			("Resto Current Stock", "What does each store hold now, and what is short?"),
+			("Resto Prep Forecast", "How much should the kitchen prepare for the coming day?"),
+			("Resto Waste Analysis", "What was wasted, and what did it cost?"),
+			("Resto Negative Prepared Stock", "Which prepared items were sold beyond what was prepared?"),
+			("Stock Projected Qty", "How much stock will be left after what is ordered and reserved?"),
+			("Itemwise Recommended Reorder Level", "What reorder level suits each item, from what it uses?"),
+		),
+	),
+	(
+		"Profit and Cost",
+		(
+			("Resto Daily Profit and Loss", "Did the restaurant make a profit, and on which days?"),
+			("Resto Food Cost", "What did the food cost against what it sold for?"),
+			("Resto Kitchen vs Invoices", "Was everything the kitchen made billed?"),
+			("Resto Worker Salaries", "What was each worker paid, month by month?"),
+			("Resto Open Staff Advances", "Which workers still owe part of an advance?"),
+		),
+	),
+)
+
+CONTEXT = "Resto Reports Hub"
+
+# ERPNext reports under the names the restaurant sidebar gives them.
+TITLES = {"Accounts Payable Summary": "Supplier Dues", "Itemwise Recommended Reorder Level": "Suggested Reorder Level"}
+
+
+@frappe.whitelist()
+def get_reports():
+	groups = []
+	for group, reports in GROUPS:
+		rows = []
+		for name, question in reports:
+			if not frappe.db.exists("Report", name):
+				continue
+			report = frappe.get_doc("Report", name)
+			if report.disabled or not report.is_permitted():
+				continue
+			rows.append({"report": name, "title": _(TITLES.get(name, name)), "question": _(question, context=CONTEXT)})
+		if rows:
+			groups.append({"group": _(group, context=CONTEXT), "reports": rows})
+	return groups
