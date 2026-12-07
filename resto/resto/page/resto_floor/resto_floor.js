@@ -10,7 +10,12 @@ frappe.pages["resto-floor"].on_page_load = function (wrapper) {
 };
 
 frappe.pages["resto-floor"].on_page_show = function (wrapper) {
-	wrapper.resto_floor && wrapper.resto_floor.refresh();
+	const f = wrapper.resto_floor;
+	if (!f) return;
+	// Opened from a link to one order (D-326: «محتاج انتباهك» on «لوحة اليوم»): that order opens.
+	const order = frappe.route_options && frappe.route_options.resto_order;
+	if (order) frappe.route_options = null;
+	f.refresh().then(() => order && f.floor && f.load_order(order).catch(() => {}));
 };
 
 // A failed call rejects with {network}: true when the server was not reached (no connection, the
@@ -495,6 +500,7 @@ class RestoFloor {
 		if (this._locked && !this.floor.screen_lock) this.unlock_done();
 		if (outbox().length) this.drain();
 		this.render_floor();
+		this.mark_sold_out();
 		if (this.order) this.reload_lines(this.order.name).catch(() => {});
 		clearInterval(this._poll);
 		this._poll = setInterval(() => this.refresh(), (this.floor.refresh_seconds || 15) * 1000);
@@ -1839,7 +1845,7 @@ class RestoFloor {
 			${s ? `<button class="rf-btn rf-btn-p" data-shift="open">${ICON.drawer}<span>${__("Open Shift")}</span></button>` : ""}</div>`;
 	}
 
-	shift_click(act) {
+	async shift_click(act) {
 		if (act === "open") return this.open_shift();
 		if (act === "close") return this.close_shift();
 		if (act === "expense") return this.drawer_expense();
@@ -1847,11 +1853,58 @@ class RestoFloor {
 		if (act === "debt") return this.collect_debt();
 		const s = this.floor.shift || {};
 		if (!s.shift) return this.open_shift();
-		this.menu_dialog(__("Shift", null, "Resto"), [
-			...this.shift_actions(),
-			this.drop_action(),
-			[__("Close Shift"), () => this.close_shift(), "", SM("Count the drawer, close the shift and print its report.")],
-		]);
+		// «قبل إغلاق الوردية» (D-326) on top of the shift's menu; the menu opens without it if it fails.
+		const ck = await frappe.xcall("resto.resto.shift.close_checklist").catch(() => null);
+		this.menu_dialog(__("Shift", null, "Resto"), {
+			cols: [
+				[
+					...this.shift_actions(),
+					this.drop_action(),
+					[__("Close Shift"), () => this.close_shift(), "", SM("Count the drawer, close the shift and print its report.")],
+				],
+			],
+			head: ck ? this.checklist_html(ck) : "",
+			bind: ck ? ($w, d) => this.bind_checklist($w, d) : null,
+		});
+	}
+
+	// What to look at before closing the shift (D-326): ✓ done, ! to look at, each opening where it is.
+	checklist_html(ck) {
+		if (!ck || !ck.lines) return "";
+		this._ck_links = ck.lines.map((l) => l.link);
+		const lines = ck.lines
+			.map((l, i) => {
+				const items = (l.items || []).map((o) => `<a href="#" data-ck-order="${esc(o.order)}"><bdi>${esc(o.label)}</bdi></a>`).join("، ");
+				return `<div class="rf-ck-l ${l.ok ? "ok" : "todo"}" ${l.link ? `data-ck-link="${i}" role="link" tabindex="0"` : ""}>
+					<span class="rf-ck-i" aria-hidden="true">${l.ok ? "✓" : "!"}</span><span>${esc(l.text)}${items ? `: ${items}` : ""}</span></div>`;
+			})
+			.join("");
+		const why = ck.block_open_orders
+			? __("The shift cannot close while orders are open", null, "Resto Shift Checklist")
+			: __("A warning only: it does not stop the close", null, "Resto Shift Checklist");
+		return `<div class="rf-ck"><div class="rf-ck-head"><b>${__("Before Closing the Shift", null, "Resto Shift Checklist")}</b>
+			${ck.todo ? `<span class="rf-ck-n">${__("{0} to look at", [ck.todo], "Resto Shift Checklist")}</span>` : ""}<small>${why}</small></div>
+			<div class="rf-ck-grid">${lines}</div></div>`;
+	}
+
+	bind_checklist($w, d) {
+		$w.on("click", "[data-ck-order]", (e) => {
+			e.preventDefault();
+			e.stopPropagation();
+			d.hide();
+			this.load_order($(e.currentTarget).attr("data-ck-order"));
+		});
+		$w.on("click", "[data-ck-link]", (e) => {
+			const link = (this._ck_links || [])[cint($(e.currentTarget).attr("data-ck-link"))];
+			if (!link) return;
+			d.hide();
+			if (link.page) frappe.set_route(link.page);
+			else if (link.report) frappe.set_route("query-report", link.report, link.filters);
+			else if (link.list) {
+				frappe.route_options = link.filters;
+				frappe.set_route("List", link.list);
+			}
+		});
 	}
 
 	// The shift's money buttons (D-310): each says what it does and which balance it moves.
@@ -1934,7 +1987,9 @@ class RestoFloor {
 				.join("");
 		const body = cols.map((c) => `<div class="rf-menu-list">${btns(c)}</div>`).join("");
 		const foot = grouped && (acts.foot || []).length ? `<div class="rf-menu-foot">${btns(acts.foot)}</div>` : "";
-		d.fields_dict.html.$wrapper.html(`<div class="rf-root rf-mdlg">${two ? `<div class="rf-menu-cols">${body}</div>` : body}${foot}</div>`);
+		const head = (grouped && acts.head) || "";
+		d.fields_dict.html.$wrapper.html(`<div class="rf-root rf-mdlg">${head}${two ? `<div class="rf-menu-cols">${body}</div>` : body}${foot}</div>`);
+		if (grouped && acts.bind) acts.bind(d.fields_dict.html.$wrapper, d);
 		acts = all;
 		d.fields_dict.html.$wrapper.find("button").on("click", (e) => {
 			d.hide();
@@ -2671,7 +2726,8 @@ class RestoFloor {
 		const data = await frappe.xcall("resto.resto.shift.closing_data");
 		const d = new frappe.ui.Dialog({ title: __("Close Shift"), size: "large", fields: [{ fieldname: "html", fieldtype: "HTML" }] });
 		const $w = d.fields_dict.html.$wrapper;
-		$w.html(this.shift_report(data, true));
+		$w.html((data.checklist ? `<div class="rf-root rf-mdlg">${this.checklist_html(data.checklist)}</div>` : "") + this.shift_report(data, true));
+		if (data.checklist) this.bind_checklist($w, d);
 		const diff_html = (n) =>
 			Math.abs(n) < 0.005
 				? `<span class="text-success">✓ ${__("Balanced")}</span>`
@@ -2693,6 +2749,9 @@ class RestoFloor {
 		d.set_primary_action(__("Close Shift"), () => {
 			const vals = counted();
 			if (vals.some((v) => v === "")) return frappe.msgprint(__("Please enter all closing amounts"));
+			if (data.block_open_orders && data.open_orders) {
+				return frappe.msgprint(__("Orders are still open: pay or cancel them before closing the shift"));
+			}
 			const amounts = {};
 			data.rows.forEach((r, i) => (amounts[r.mode_of_payment] = flt(vals[i])));
 			// Asked once more: a closed shift cannot be opened again.
@@ -3189,7 +3248,7 @@ class RestoFloor {
 		this.$order.find(".rf-items").html(
 			items
 				.map(
-					(i) => `<button class="rf-item" data-item="${esc(i.item_code)}">
+					(i) => `<button class="rf-item" data-item="${esc(i.item_code)}" data-rate="${esc(money(this.menu_rate(i)))}${i.has_modifiers ? " ✱" : ""}">
 					<span class="rf-bdg" style="display:none"></span>
 					${i.image ? `<img src="${esc(i.image)}" loading="lazy" alt="">` : `<span class="rf-ph ${shade(i.item_group)}">${esc((i.item_name || "?").trim().charAt(0))}</span>`}
 					<span class="rf-iname">${esc(i.item_name)}</span>
@@ -3202,6 +3261,7 @@ class RestoFloor {
 			this.add_item(item);
 		});
 		this.update_badges();
+		this.mark_sold_out();
 	}
 
 	// A dish's price on this order (D-298): its order type's own price where it has one, else the base.
@@ -3240,7 +3300,30 @@ class RestoFloor {
 		});
 	}
 
+	// The dishes sold out today (D-326): faded, and a tap adds nothing.
+	sold_out_codes() {
+		const so = (this.floor && this.floor.sold_out) || {};
+		return new Set(so.enabled ? (so.items || []).map((i) => i.item_code) : []);
+	}
+
+	mark_sold_out() {
+		if (!this.$order) return;
+		const out = this.sold_out_codes();
+		this.$order.find(".rf-item").each((_, el) => {
+			const off = out.has($(el).attr("data-item"));
+			if ($(el).hasClass("rf-item-off") === off) return;
+			$(el)
+				.toggleClass("rf-item-off", off)
+				.prop("disabled", off)
+				.find(".rf-irate")
+				.text(off ? __("Sold Out Today") : $(el).attr("data-rate"));
+		});
+	}
+
 	async add_item(item) {
+		if (this.sold_out_codes().has(item.item_code)) {
+			return frappe.show_alert({ message: __("{0} is sold out today", [esc(item.item_name)], "Resto Sold Out"), indicator: "orange" });
+		}
 		if (!item.has_modifiers) return this.tap_item(item);
 		if (!this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
 		const groups = await call("get_modifiers", { item_code: item.item_code });
@@ -4040,11 +4123,54 @@ class RestoFloor {
 			);
 		}
 		if (o.order_type === "Delivery") acts.push([__("Delivery Status"), () => this.delivery(), "", __("Where the delivery is: on its way, delivered")]);
+		// «نفد اليوم» (D-326), for the roles Resto Settings lets mark it.
+		if (this.floor.sold_out && this.floor.sold_out.can_mark) {
+			acts.push([__("Dishes Sold Out Today", null, "Resto Sold Out"), () => this.sold_out_dialog(), "", __("A dish that ran out: faded on the menu and cannot be added until tomorrow", null, "Resto Sold Out")]);
+		}
 		// The service charge is a dine-in matter; an order that already has one can still change it.
 		if (this.floor.roles.manager && (dine_in || flt(o.service_charge_percent))) {
 			acts.push([__("Service Charge"), () => this.service(), "", __("Changes the service charge % for this order only")]);
 		}
 		this.menu_dialog(__("Order Actions"), [...acts, ...full_form, ...cancel]);
+	}
+
+	// The menu's dishes, each with «نفد» or «إرجاعه» (D-326). The kitchen marks them from its screen too.
+	sold_out_dialog() {
+		const d = new frappe.ui.Dialog({ title: __("Dishes Sold Out Today", null, "Resto Sold Out"), fields: [{ fieldname: "html", fieldtype: "HTML" }] });
+		d.$wrapper.on("hidden.bs.modal", () => setTimeout(() => d.$wrapper.remove(), 0));
+		const $w = d.fields_dict.html.$wrapper;
+		$w.html(`<div class="rf-root rf-mdlg"><input class="form-control rf-so-q" placeholder="${__("Search the menu")}">
+			<p class="text-muted small">${__("Marked out until the next business day starts, or until it is put back.", null, "Resto Sold Out")}</p><div class="rf-so-list"></div></div>`);
+		const draw = () => {
+			const out = this.sold_out_codes();
+			const q = ($w.find(".rf-so-q").val() || "").trim().toLowerCase();
+			const items = this.menu.items.filter((i) => !q || (i.item_name || "").toLowerCase().includes(q) || i.item_code.toLowerCase().includes(q));
+			items.sort((a, b) => out.has(b.item_code) - out.has(a.item_code));
+			$w.find(".rf-so-list").html(
+				items
+					.map((i) => {
+						const off = out.has(i.item_code);
+						return `<div class="rf-so-row ${off ? "off" : ""}"><span>${esc(i.item_name)}</span>
+							<button class="rf-btn rf-sm ${off ? "" : "rf-btn-cancel"}" data-so="${esc(i.item_code)}" data-out="${off ? 0 : 1}">${off ? __("Put Back", null, "Resto Sold Out") : __("Sold Out", null, "Resto Sold Out")}</button></div>`;
+					})
+					.join("") || `<p class="rf-empty">${__("No items")}</p>`
+			);
+		};
+		$w.on("input", ".rf-so-q", frappe.utils.debounce(draw, 150));
+		$w.on("click", "[data-so]", async (e) => {
+			const $b = $(e.currentTarget);
+			if ($b.prop("disabled")) return;
+			$b.prop("disabled", true);
+			try {
+				this.floor.sold_out = await frappe.xcall("resto.resto.sold_out.set_sold_out", { item_code: $b.attr("data-so"), out: cint($b.attr("data-out")) });
+				draw();
+				this.mark_sold_out();
+			} catch (err) {
+				$b.prop("disabled", false);
+			}
+		});
+		draw();
+		d.show();
 	}
 
 	// Where the order's dishes are, set from the floor (D-293): for a kitchen that runs on printers
@@ -5119,6 +5245,20 @@ class RestoFloor {
 		.rf-item { position:relative; border:1px solid var(--rf-line); background:var(--rf-card); border-radius:12px; padding:10px; display:flex; flex-direction:column; gap:8px;
 			cursor:pointer; text-align:start; color:var(--rf-ink); }
 		.rf-item:active { transform:scale(.97); }
+		.rf-ck { border:1px solid var(--rf-line); border-radius:12px; padding:10px 12px; margin-bottom:12px; background:var(--rf-card); }
+		.rf-ck-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:6px; }
+		.rf-ck-head small { margin-inline-start:auto; color:var(--rf-muted, #6b7280); }
+		.rf-ck-n { background:var(--rf-amber-soft, #fef3c7); color:var(--rf-amber-ink, #92400e); border-radius:999px; padding:1px 10px; font-weight:700; font-size:12px; }
+		.rf-ck-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:4px 16px; font-size:14px; }
+		.rf-ck-l { display:flex; gap:8px; align-items:baseline; padding:3px 0; }
+		.rf-ck-l[data-ck-link] { cursor:pointer; } .rf-ck-l[data-ck-link]:hover > span:last-child { text-decoration:underline; }
+		.rf-ck-l.ok { color:var(--rf-muted, #6b7280); }
+		.rf-ck-i { font-weight:800; width:12px; flex-shrink:0; } .rf-ck-l.ok .rf-ck-i { color:var(--rf-green, #16a34a); } .rf-ck-l.todo .rf-ck-i { color:var(--rf-amber, #d97706); }
+		.rf-item.rf-item-off { opacity:.45; cursor:not-allowed; filter:grayscale(1); }
+		.rf-item.rf-item-off:active { transform:none; } .rf-item-off .rf-irate { color:var(--rf-red); font-size:13px; }
+		.rf-so-list { display:flex; flex-direction:column; gap:6px; max-height:55vh; overflow:auto; margin-top:8px; }
+		.rf-so-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; border:1px solid var(--rf-line); border-radius:10px; }
+		.rf-so-row.off span { text-decoration:line-through; color:var(--rf-red); font-weight:700; }
 		.rf-item img, .rf-ph { width:100%; height:58px; border-radius:8px; object-fit:cover; }
 		.rf-ph { display:flex; align-items:center; justify-content:center; font-weight:800; font-size:20px; }
 		.rf-ph.c0 { background:var(--rf-acc-soft); color:var(--rf-acc-ink); } .rf-ph.c1 { background:var(--rf-purple-soft); color:var(--rf-purple-ink); }

@@ -545,6 +545,7 @@ def get_tickets(station=None, include_done_minutes=15):
 
 @frappe.whitelist()
 def kds_data(station=None):
+	from resto.resto import sold_out
 	from resto.resto.utils import get_settings
 
 	stations = frappe.get_all(
@@ -556,8 +557,18 @@ def kds_data(station=None):
 		"tickets": get_tickets(station or None),
 		"print_alerts": print_alerts(),
 		"refresh_seconds": frappe.utils.cint(get_settings().screen_refresh_seconds) or 15,
+		# A ticket is late from this many minutes (Resto Settings, D-326): red then, orange from half.
+		"late_minutes": late_minutes(),
+		# The dishes sold out today, and whether this user marks them (D-326).
+		"sold_out": sold_out.state(),
 		"now": now_datetime(),
 	}
+
+
+def late_minutes():
+	from resto.resto.utils import get_settings
+
+	return frappe.utils.cint(get_settings().get("kitchen_late_minutes")) or 20
 
 
 @frappe.whitelist(methods=["POST"])

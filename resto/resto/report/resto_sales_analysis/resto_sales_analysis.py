@@ -1,8 +1,9 @@
 import frappe
 from frappe import _
-from frappe.utils import flt
+from frappe.utils import add_months, cint, flt, get_last_day, getdate
 
 from resto.resto.report_utils import NOT_PACKAGING, invoice_condition, prepare_filters, service_account
+from resto.resto.utils import get_settings
 
 WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
 
@@ -104,7 +105,35 @@ def by_invoice(filters, group_by):
 		cur("avg_bill", _("Average Bill")),
 		cur("avg_guest", _("Average per Guest")),
 	]
+	if group_by == "Month" and cint(get_settings().get("sales_month_change")):
+		add_month_change(rows, filters)
+		columns.insert(
+			columns.index(next(c for c in columns if c["fieldname"] == "net_sales")) + 1,
+			{"fieldname": "change", "label": _("Change From the Previous Month"), "fieldtype": "Percent", "width": 130},
+		)
 	return columns, rows
+
+
+def add_month_change(rows, filters):
+	"""Each month's net sales against the month before (D-326), over the same days of the month: a
+	month the dates cut short (this month so far) is set against the same days of the one before,
+	not against all of it. Blank where the month before sold nothing."""
+	for r in rows:
+		if not r.group:
+			continue
+		first = getdate(f"{r.group}-01")
+		last = get_last_day(first)
+		start, end = max(first, getdate(filters.from_date)), min(last, getdate(filters.to_date))
+		prev_first = add_months(first, -1)
+		prev_start = prev_first if start == first else add_months(start, -1)
+		prev_end = get_last_day(prev_first) if end == last else min(add_months(end, -1), get_last_day(prev_first))
+		before = flt(
+			frappe.db.sql(
+				f"""select sum(si.base_net_total) from `tabSales Invoice` si where {invoice_condition()}""",
+				{**filters, "from_date": prev_start, "to_date": prev_end},
+			)[0][0]
+		)
+		r.change = (flt(r.net_sales) - before) / before * 100 if before else None
 
 
 def by_item(filters, group_by):

@@ -1568,6 +1568,7 @@ TRANSACTIONS = (
 	"Resto Waste",
 	"Resto Salary Entry",
 	"Resto Approval Log",
+	"Resto Sold Out",
 	"Resto Reservation",
 	"Sales Invoice",
 	"POS Invoice",

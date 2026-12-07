@@ -55,11 +55,17 @@ class RestoKitchen {
 				this.refresh();
 			},
 		});
-		$(this.page.body).html(`<style>${RestoKitchen.css()}</style><div class="rk-alerts"></div><div class="rk-board"></div>`);
+		$(this.page.body).html(`<style>${RestoKitchen.css()}</style><div class="rk-alerts"></div><div class="rk-soldout"></div><div class="rk-board"></div>`);
 		this.$alerts = $(this.page.body).find(".rk-alerts");
+		this.$soldout = $(this.page.body).find(".rk-soldout");
+		this.late = 20;
+		this.sold_out = { enabled: 0, items: [] };
+		// «صنف نفد» (D-326): marks a dish sold out for the rest of the day; a chip puts it back.
+		this.$soldout.on("click", "[data-out-add]", () => this.mark_sold_out());
+		this.$soldout.on("click", "[data-out]", (e) => this.unmark_sold_out($(e.currentTarget).attr("data-out")));
 		this.$board = $(this.page.body).find(".rk-board");
 		frappe.realtime.on("resto_update", (d) => {
-			if (d && (d.kind === "ticket" || d.kind === "order")) {
+			if (d && (d.kind === "ticket" || d.kind === "order" || d.kind === "sold_out")) {
 				clearTimeout(this._t);
 				this._t = setTimeout(() => this.refresh(), 300);
 			}
@@ -101,6 +107,9 @@ class RestoKitchen {
 				this.tickets = data.tickets;
 				this.print_methods = data.print_methods || {};
 				this.print_alerts = data.print_alerts || {};
+				this.late = data.late_minutes || 20;
+				this.sold_out = data.sold_out || { enabled: 0, items: [] };
+				this.render_sold_out();
 				this.drop_stations_not_automatic();
 				this.render();
 				// On every refresh: it prints what is new and tells the other screens this one prints.
@@ -124,7 +133,7 @@ class RestoKitchen {
 	tick() {
 		this.$board.find("[data-since]").each((i, el) => {
 			const m = this.minutes($(el).attr("data-since"));
-			$(el).text(`${m}′`).closest(".rk-ticket").toggleClass("late", m >= 20).toggleClass("warn", m >= 10 && m < 20);
+			$(el).text(`${m}′`).closest(".rk-ticket").toggleClass("late", m >= this.late).toggleClass("warn", m >= this.late / 2 && m < this.late);
 		});
 	}
 
@@ -174,7 +183,7 @@ class RestoKitchen {
 							: isVoid
 								? `<button class="btn btn-danger btn-sm" data-s="Served">${__("Seen", null, "Resto")}</button>`
 								: `<button class="btn btn-primary btn-sm" data-s="${next[t.status]}">${label[t.status]}</button>`;
-					return `<div class="rk-ticket s-${t.status.replace(/ /g, "")} ${isVoid ? "void" : ""} ${m >= 20 ? "late" : m >= 10 ? "warn" : ""}" data-name="${esc(t.name)}">
+					return `<div class="rk-ticket s-${t.status.replace(/ /g, "")} ${isVoid ? "void" : ""} ${m >= this.late ? "late" : m >= this.late / 2 ? "warn" : ""}" data-name="${esc(t.name)}">
 						<div class="rk-head"><b>${this.number(t)}${where}</b><span data-since="${since}">${m}′</span></div>
 						<div class="rk-sub">${isVoid ? `<b>${__("VOID")}</b> · ` : ""}${esc(t.station || "")} · ${esc(t.waiter || "")} · ${__(t.status, null, "Resto")} ${paper}</div>
 						<ul>${items}</ul>
@@ -540,8 +549,62 @@ class RestoKitchen {
 		}
 	}
 
+	// The dishes sold out today (D-326): a chip each, and «صنف نفد» for whoever may mark them.
+	render_sold_out() {
+		const so = this.sold_out || {};
+		if (!so.enabled || (!so.items.length && !so.can_mark)) return this.$soldout.empty();
+		const esc = frappe.utils.escape_html;
+		const chips = so.items
+			.map(
+				(i) => `<button class="rk-out" data-out="${esc(i.item_code)}" ${so.can_mark ? "" : "disabled"} title="${esc(__("Marked by {0}", [i.marked_by]))}">
+					${esc(i.item_name)}${so.can_mark ? " ✕" : ""}</button>`
+			)
+			.join("");
+		this.$soldout.html(`<b>${__("Sold Out Today")}</b>${chips || `<span class="rk-out-none">${__("No dish is sold out", null, "Resto Sold Out")}</span>`}
+			${so.can_mark ? `<button class="btn btn-default btn-sm" data-out-add="1">${__("Dish Sold Out", null, "Resto Sold Out")}</button>` : ""}`);
+	}
+
+	async mark_sold_out() {
+		const data = await frappe.xcall("resto.resto.sold_out.get_state");
+		const out = new Set((data.items || []).map((i) => i.item_code));
+		const options = (data.menu || []).filter((i) => !out.has(i.item_code)).map((i) => ({ value: i.item_code, label: i.item_name }));
+		const d = new frappe.ui.Dialog({
+			title: __("Dish Sold Out", null, "Resto Sold Out"),
+			fields: [
+				{ fieldname: "item_code", fieldtype: "Autocomplete", label: __("Dish"), options, reqd: 1 },
+				{ fieldname: "help", fieldtype: "HTML", options: `<p class="text-muted">${__("The floor cannot add it until the next business day starts, or until it is put back.", null, "Resto Sold Out")}</p>` },
+			],
+			primary_action_label: __("Mark Sold Out", null, "Resto Sold Out"),
+			primary_action: async (v) => {
+				d.disable_primary_action();
+				try {
+					this.sold_out = await frappe.xcall("resto.resto.sold_out.set_sold_out", { item_code: v.item_code, out: 1 });
+					d.hide();
+					this.render_sold_out();
+				} finally {
+					d.enable_primary_action();
+				}
+			},
+		});
+		d.show();
+	}
+
+	unmark_sold_out(item_code) {
+		const i = (this.sold_out.items || []).find((x) => x.item_code === item_code);
+		if (!i || !this.sold_out.can_mark) return;
+		frappe.confirm(__("Put {0} back on the menu?", [`<b>${frappe.utils.escape_html(i.item_name)}</b>`], "Resto Sold Out"), async () => {
+			this.sold_out = await frappe.xcall("resto.resto.sold_out.set_sold_out", { item_code, out: 0 });
+			this.render_sold_out();
+		});
+	}
+
 	static css() {
 		return `
+		.rk-soldout { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; }
+		.rk-soldout:empty { display:none; }
+		.rk-out { border:1px solid var(--red-300, #feb2b2); background:var(--red-50, #fff5f5); color:var(--red-700, #c53030); border-radius:999px; padding:4px 12px; font-weight:700; text-decoration:line-through; }
+		.rk-out:disabled { opacity:1; cursor:default; }
+		.rk-out-none { color:var(--text-muted); }
 		.rk-board { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px,1fr)); gap:12px; align-items:start; }
 		.rk-empty { font-size:20px; opacity:.6; padding:40px; text-align:center; grid-column:1/-1; }
 		.rk-ticket { border-radius:10px; border:3px solid var(--blue-400, #63b3ed); background:var(--card-bg); padding:10px; }

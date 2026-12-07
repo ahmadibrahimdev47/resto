@@ -29,8 +29,23 @@ class RestoToday {
 			).join("")}</div>
 			<div class="rt-dates text-muted"></div>
 			<div class="rt-note alert alert-warning" style="display:none"></div>
+			<div class="rt-att"></div>
 			<div class="rt-body"></div>`);
 		this.$body = $(page.body).find(".rt-body");
+		this.$att = $(page.body).find(".rt-att");
+		// «محتاج انتباهك» (D-326): read again every minute while the board is on screen.
+		setInterval(() => $(page.body).is(":visible") && this.load_attention(), 60000);
+		this.$att.on("click", "[data-att]", (e) => this.open(this.att_links[$(e.currentTarget).data("att")]));
+		this.$att.on("keydown", "[data-att]", (e) => {
+			if (e.key === "Enter" || e.key === " ") {
+				e.preventDefault();
+				this.open(this.att_links[$(e.currentTarget).data("att")]);
+			}
+		});
+		this.$att.on("click", "[data-reorder-buy]", (e) => {
+			e.stopPropagation();
+			this.reorder_purchase();
+		});
 		$(page.body).on("click", ".rt-period", (e) => {
 			this.period = $(e.currentTarget).data("period");
 			this.load();
@@ -47,6 +62,71 @@ class RestoToday {
 	load() {
 		$(this.page.body).find(".rt-period").each((_, b) => $(b).toggleClass("btn-primary", $(b).data("period") === this.period));
 		frappe.call({ method: "resto.resto.today.get_overview", args: { period: this.period } }).then((r) => this.render(r.message || {}));
+		this.load_attention();
+	}
+
+	load_attention() {
+		frappe.call({ method: "resto.resto.today.get_attention" }).then((r) => this.render_attention(r.message));
+	}
+
+	// Minutes as «1 س 42 د», or «24 د».
+	static duration(m) {
+		m = Math.max(cint(m), 0);
+		return m >= 60 ? __("{0} h {1} min", [Math.floor(m / 60), m % 60], "Resto Today") : __("{0} min", [m], "Resto Today");
+	}
+
+	render_attention(a) {
+		const esc = frappe.utils.escape_html;
+		this.att_links = {};
+		if (!a) return this.$att.empty();
+		const rows = a.rows || [];
+		const reorder = a.reorder;
+		const short = reorder ? reorder.rows : [];
+		const count = rows.length + short.length;
+		const list = rows
+			.map((r, i) => {
+				this.att_links[`r${i}`] = r.link;
+				const time = RestoToday.duration(r.minutes);
+				return `<div class="rt-att-row" data-att="r${i}" role="link" tabindex="0">
+					<span><b>${esc(r.title)}</b> · ${esc(r.note)}</span>
+					<span class="rt-att-time ${r.since ? "muted" : ""}">${r.since ? __("for {0}", [time], "Resto Today") : time}</span></div>`;
+			})
+			.join("");
+		let stock = "";
+		if (reorder && short.length) {
+			this.att_links.stock = reorder.link;
+			// No trailing zeros: 6 Kg, 1.5 Kg.
+			const qty = (v, uom) => {
+				const n = flt(v, 3);
+				return `${format_number(n, null, (String(n).split(".")[1] || "").length)} ${esc(__(uom || ""))}`;
+			};
+			const many = new Set(short.map((r) => r.warehouse)).size > 1;
+			stock = `<div class="rt-reorder">
+				<div class="rt-reorder-head"><b data-att="stock" role="link" tabindex="0">${__("Items to Reorder", null, "Resto Today")} · ${short.length}</b>
+					<a href="#" data-reorder-buy="1">${__("Purchase Invoice", null, "Resto Today")} ←</a></div>
+				<div class="rt-reorder-grid" data-att="stock" role="link" tabindex="0">
+					<span class="muted">${__("Item")}</span><span class="muted">${__("Available", null, "Resto Today")}</span><span class="muted">${__("Reorder Level", null, "Resto Current Stock")}</span>
+					${short
+						.map(
+							(r) => `<span>${esc(r.item_name || r.item_code)}${many ? ` <small class="muted">${esc(r.warehouse)}</small>` : ""}</span>
+							<span class="rt-low">${qty(r.qty, r.uom)}</span><span>${qty(r.level, r.uom)}</span>`
+						)
+						.join("")}
+				</div></div>`;
+		}
+		this.$att.html(`<section class="rt-att-box">
+			<div class="rt-att-head"><h5>${__("Needs Your Attention", null, "Resto Today")}</h5>
+				${count ? `<span class="rt-att-count">${count}</span>` : ""}<span class="rt-att-every">${__("Refreshed every minute", null, "Resto Today")}</span></div>
+			${list || (stock ? "" : `<div class="rt-att-none">✓ ${__("Nothing needs your attention now", null, "Resto Today")}</div>`)}
+			${stock}
+		</section>`);
+	}
+
+	// The items to reorder in a new Purchase Invoice, not saved (D-326): the supplier, the prices, then save.
+	async reorder_purchase() {
+		const doc = await frappe.xcall("resto.resto.today.reorder_purchase");
+		frappe.model.sync(doc);
+		frappe.set_route("Form", doc.doctype, doc.name);
 	}
 
 	render(d) {
@@ -121,6 +201,14 @@ class RestoToday {
 					card("open_orders", __("Open Orders", null, "Resto Today"), d.open_orders, d.open_orders.value),
 					card("bill_requested", __("Bills Requested", null, "Resto Today"), d.bill_requested, d.bill_requested.value, d.bill_requested.value ? "rt-warn" : ""),
 					card("short_items", __("Short Items"), d.short_items, d.short_items && d.short_items.value, d.short_items && d.short_items.value ? "rt-alert" : ""),
+					// Waste recorded by the kitchen, not approved yet (D-326).
+					card(
+						"waste_drafts",
+						__("Waste Awaiting Your Approval", null, "Resto Today"),
+						d.waste_drafts,
+						d.waste_drafts && (d.waste_drafts.value ? `${d.waste_drafts.value} · ${cur(d.waste_drafts.amount)}` : 0),
+						d.waste_drafts && d.waste_drafts.value ? "rt-warn" : ""
+					),
 				]),
 			].join("")
 		);
@@ -178,6 +266,8 @@ class RestoToday {
 			frappe.route_options = link.filters;
 			frappe.set_route("List", link.list);
 		} else if (link.page) {
+			// One order of the floor opens on it (D-326).
+			if (link.order) frappe.route_options = { resto_order: link.order };
 			frappe.set_route(link.page);
 		}
 	}
@@ -195,6 +285,24 @@ class RestoToday {
 			.rt-main .rt-value { color: var(--primary); }
 			.rt-warn .rt-value { color: var(--orange-600, #c05621); }
 			.rt-alert .rt-value { color: var(--red-600, #c53030); }
+			.rt-att-box { background: var(--card-bg); border: 1px solid var(--orange-300, #f6ad55); box-shadow: inset 0 3px 0 var(--orange-400, #ed8936); border-radius: 12px; padding: 12px 16px; margin: 10px 0 4px; }
+			.rt-att-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+			.rt-att-head h5 { margin: 0; font-weight: 700; }
+			.rt-att-count { background: var(--orange-100, #feebc8); color: var(--orange-800, #9c4221); border-radius: 999px; padding: 0 10px; font-weight: 700; }
+			.rt-att-every { margin-inline-start: auto; color: var(--text-muted); font-size: var(--text-sm); }
+			.rt-att-row { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border-color); cursor: pointer; }
+			.rt-att-row:last-child { border-bottom: 0; }
+			.rt-att-row:hover, .rt-att-row:focus { color: var(--primary); outline: none; }
+			.rt-att-time { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--orange-700, #c05621); white-space: nowrap; }
+			.rt-att-time.muted, .rt-reorder .muted { color: var(--text-muted); font-weight: 400; }
+			.rt-att-none { color: var(--green-700, #2f855a); padding: 6px 0; }
+			.rt-reorder { background: var(--orange-50, #fffaf0); border-radius: 10px; padding: 10px 12px; margin-top: 8px; }
+			.rt-reorder-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+			.rt-reorder-head b { color: var(--orange-800, #9c4221); cursor: pointer; }
+			.rt-reorder-head a { font-weight: 700; }
+			.rt-reorder-grid { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 14px; font-size: var(--text-sm); cursor: pointer; }
+			.rt-reorder-grid span:nth-child(3n + 2), .rt-reorder-grid span:nth-child(3n) { font-variant-numeric: tabular-nums; text-align: end; }
+			.rt-low { font-weight: 700; color: var(--red-600, #c53030); }
 		`;
 	}
 }

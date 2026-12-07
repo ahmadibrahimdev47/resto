@@ -1,0 +1,288 @@
+"""The daily follow-up (D-326): «محتاج انتباهك» and the waste card on «لوحة اليوم», «قبل إغلاق
+الوردية», «نفد اليوم», and the change from the previous month in Sales Analysis.
+
+bench --site test.resto run-tests --module resto.tests.test_daily_follow_up
+"""
+
+import json
+
+import frappe
+from frappe.tests import IntegrationTestCase
+from frappe.utils import add_days, add_months, add_to_date, flt, get_first_day, get_last_day, getdate, now_datetime, nowdate
+
+from resto.resto import floor, kitchen, shift, sold_out, today
+from resto.tests import fixtures as fx
+
+FRIES = "DISH-FRIES"
+DEFAULTS = {
+	"require_pos_shift": 0,
+	"attention_box": 1,
+	"long_table_minutes": 90,
+	"kitchen_late_minutes": 20,
+	"attention_reorder": 1,
+	"waste_approval_card": 1,
+	"sales_month_change": 1,
+	"shift_checklist": 1,
+	"block_close_with_open_orders": 0,
+	"sold_out_enabled": 1,
+	"sold_out_cashier": 1,
+	"sold_out_kitchen": 1,
+	"sold_out_waiter": 0,
+}
+
+
+def setting(**values):
+	for field, value in values.items():
+		frappe.db.set_single_value("Resto Settings", field, value)
+	frappe.clear_document_cache("Resto Settings", "Resto Settings")
+
+
+def dish(code=FRIES, qty=1):
+	return json.dumps([{"item_code": code, "qty": qty}])
+
+
+class TestDailyFollowUp(IntegrationTestCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		fx.ensure_setup()
+
+	def setUp(self):
+		frappe.set_user("Administrator")
+		setting(**DEFAULTS)
+		frappe.db.delete("Resto Sold Out")
+		# Free all tables between tests.
+		for name in frappe.get_all("Resto Order", filters={"status": ("in", ("Open", "Bill Requested"))}, pluck="name"):
+			frappe.db.set_value("Resto Order", name, "status", "Cancelled")
+
+	def tearDown(self):
+		frappe.set_user("Administrator")
+		setting(**DEFAULTS)
+
+	def takeaway(self, qty=1):
+		order = floor.create_order(order_type="Takeaway")
+		floor.add_items(order, dish(qty=qty))
+		return order
+
+	def dine_in(self, table):
+		order = floor.create_order(order_type="Dine In", table=table, guests=2)
+		floor.add_items(order, dish())
+		return order
+
+	# ------------------------------------------------------------------ «نفد اليوم»
+
+	def test_a_dish_sold_out_today_is_refused_until_it_is_put_back(self):
+		state = sold_out.set_sold_out(FRIES, 1)
+		self.assertEqual([i["item_code"] for i in state["items"]], [FRIES])
+		self.assertEqual([i["item_code"] for i in floor.get_floor()["sold_out"]["items"]], [FRIES])
+		order = floor.create_order(order_type="Takeaway")
+		self.assertRaises(frappe.ValidationError, floor.add_items, order, dish())
+		# The rest of the menu is still taken.
+		floor.add_items(order, dish("DRK-COLA"))
+		# Marked twice: one mark.
+		sold_out.set_sold_out(FRIES, 1)
+		self.assertEqual(frappe.db.count("Resto Sold Out", {"item_code": FRIES, "active": 1}), 1)
+		# A dish on a kitchen paper printed without a connection was cooked: it is recorded (D-219).
+		floor.add_items(order, dish(), kitchen_printed=1)
+
+		state = sold_out.set_sold_out(FRIES, 0)
+		self.assertFalse(state["items"])
+		floor.add_items(order, dish())
+		# Who marked it and who put it back, and when.
+		row = frappe.get_all("Resto Sold Out", filters={"item_code": FRIES}, fields=["marked_by", "marked_at", "cleared_by", "cleared_at", "active"])[0]
+		self.assertEqual((row.marked_by, row.cleared_by, row.active), ("Administrator", "Administrator", 0))
+		self.assertTrue(row.marked_at and row.cleared_at)
+
+	def test_no_more_of_a_sold_out_dish_on_a_line_not_sent(self):
+		order = self.takeaway(qty=2)
+		line = frappe.get_doc("Resto Order", order).items[0].name
+		sold_out.set_sold_out(FRIES, 1)
+		self.assertRaises(frappe.ValidationError, floor.update_line, order, line, step=1)
+		self.assertRaises(frappe.ValidationError, floor.update_line, order, line, 3)
+		# Fewer is fine.
+		floor.update_line(order, line, step=-1)
+		self.assertEqual(flt(frappe.get_doc("Resto Order", order).items[0].qty), 1)
+
+	def test_a_mark_holds_for_its_business_day_only(self):
+		sold_out.set_sold_out(FRIES, 1)
+		name = frappe.get_all("Resto Sold Out", filters={"item_code": FRIES}, pluck="name")[0]
+		frappe.db.set_value("Resto Sold Out", name, "business_date", add_days(sold_out.business_date(), -1))
+		self.assertFalse(sold_out.out_codes())
+		self.takeaway()
+
+	def test_who_may_mark_follows_resto_settings(self):
+		frappe.set_user("waiter@resto.test")
+		self.assertFalse(sold_out.can_mark())
+		self.assertRaises(frappe.PermissionError, sold_out.set_sold_out, FRIES, 1)
+		self.assertFalse(floor.get_floor()["sold_out"]["can_mark"])
+
+		frappe.set_user("kitchen@resto.test")
+		self.assertTrue(sold_out.can_mark())
+		state = sold_out.get_state()
+		self.assertIn(FRIES, [i["item_code"] for i in state["menu"]])
+		sold_out.set_sold_out(FRIES, 1)
+		data = kitchen.kds_data()
+		self.assertEqual([i["item_code"] for i in data["sold_out"]["items"]], [FRIES])
+
+		frappe.set_user("Administrator")
+		setting(sold_out_kitchen=0, sold_out_waiter=1)
+		frappe.set_user("kitchen@resto.test")
+		self.assertRaises(frappe.PermissionError, sold_out.set_sold_out, FRIES, 0)
+		frappe.set_user("waiter@resto.test")
+		sold_out.set_sold_out(FRIES, 0)
+		self.assertFalse(sold_out.out_codes())
+
+		# Turned off: nothing is sold out and nobody marks.
+		frappe.set_user("Administrator")
+		sold_out.set_sold_out(FRIES, 1)
+		setting(sold_out_enabled=0)
+		self.assertFalse(sold_out.out_codes())
+		self.takeaway()
+		self.assertRaises(frappe.ValidationError, sold_out.set_sold_out, FRIES, 1)
+
+	# ------------------------------------------------------------------ «محتاج انتباهك»
+
+	def test_needs_your_attention_lists_what_waits(self):
+		setting(long_table_minutes=30, kitchen_late_minutes=10)
+		self.assertEqual(kitchen.kds_data()["late_minutes"], 10)
+		now = now_datetime()
+		long = self.dine_in("T1")
+		floor.send_to_kitchen(long)
+		frappe.db.set_value("Resto Order", long, "opened_at", add_to_date(now, minutes=-45))
+		for ticket in frappe.get_all("Resto Kitchen Ticket", filters={"resto_order": long}, pluck="name"):
+			frappe.db.set_value("Resto Kitchen Ticket", ticket, "sent_at", add_to_date(now, minutes=-15))
+		asked = self.dine_in("T2")
+		floor.request_bill(asked)
+		frappe.db.set_value("Resto Order", asked, "bill_requested_at", add_to_date(now, minutes=-20))
+
+		rows = today.get_attention(fx.COMPANY)["rows"]
+		by_kind = {}
+		for r in rows:
+			by_kind.setdefault(r["kind"], []).append(r)
+		table = next(r for r in by_kind["table"] if r["link"]["order"] == long)
+		self.assertGreaterEqual(table["minutes"], 45)
+		self.assertEqual(table["link"]["page"], "resto-floor")
+		self.assertNotIn(asked, [r["link"]["order"] for r in by_kind["table"]])  # opened just now
+		late = [r for r in by_kind["ticket"] if r["order"] == long]
+		self.assertTrue(late and late[0]["minutes"] >= 15 and late[0]["link"]["page"] == "resto-kitchen")
+		bill = next(r for r in by_kind["bill"] if r["link"]["order"] == asked)
+		self.assertGreaterEqual(bill["minutes"], 20)
+
+		# A ticket under the threshold is not late.
+		setting(kitchen_late_minutes=60)
+		self.assertFalse([r for r in today.get_attention(fx.COMPANY)["rows"] if r["kind"] == "ticket" and r["order"] == long])
+
+		setting(attention_box=0)
+		self.assertIsNone(today.get_attention(fx.COMPANY))
+
+	def test_items_to_reorder_and_their_purchase_invoice(self):
+		item = fx.item("RESTO-REORDER-ATT", "Nos")
+		item.set("reorder_levels", [])
+		item.append("reorder_levels", {"warehouse": fx.KITCHEN, "warehouse_reorder_level": 4, "warehouse_reorder_qty": 10, "material_request_type": "Purchase"})
+		item.save(ignore_permissions=True)
+		held = fx.bin_qty(item.name)
+		self.assertLess(held, 4)
+
+		reorder = today.get_attention(fx.COMPANY)["reorder"]
+		row = next(r for r in reorder["rows"] if r["item_code"] == item.name)
+		self.assertEqual((flt(row["qty"]), flt(row["level"]), flt(row["to_order"]), row["warehouse"]), (held, 4, 10, fx.KITCHEN))
+		self.assertEqual(reorder["link"]["filters"]["short_only"], 1)
+		# Listed in the box: no card of its own; the card is back when the box does not list them.
+		self.assertIsNone(today.get_overview("today", fx.COMPANY)["short_items"])
+		setting(attention_reorder=0)
+		self.assertIsNone(today.get_attention(fx.COMPANY)["reorder"])
+		self.assertIsNotNone(today.get_overview("today", fx.COMPANY)["short_items"])
+		setting(attention_reorder=1)
+
+		pi = today.reorder_purchase(fx.COMPANY)
+		self.assertEqual((pi["doctype"], pi["company"], pi["update_stock"], pi["docstatus"]), ("Purchase Invoice", fx.COMPANY, 1, 0))
+		line = next(r for r in pi["items"] if r["item_code"] == item.name)
+		self.assertEqual((flt(line["qty"]), line["warehouse"]), (10, fx.KITCHEN))
+		self.assertFalse(frappe.db.exists("Purchase Invoice", {"name": pi.get("name") or ""}))
+
+	def test_waste_awaiting_approval(self):
+		before = today.waste_drafts(fx.COMPANY)
+		waste = frappe.get_doc(
+			{"doctype": "Resto Waste", "items": [{"item_code": "RAW-POTATO", "qty": 0.5, "reason": "Spoiled"}]}
+		).insert(ignore_permissions=True)
+		card = today.waste_drafts(fx.COMPANY)
+		self.assertEqual(card["value"], before["value"] + 1)
+		self.assertAlmostEqual(card["amount"], before["amount"] + flt(waste.total_amount), 2)
+		self.assertEqual(card["link"], {"list": "Resto Waste", "filters": {"docstatus": 0, "company": fx.COMPANY}})
+		self.assertEqual(today.get_overview("today", fx.COMPANY)["waste_drafts"]["value"], card["value"])
+		setting(waste_approval_card=0)
+		self.assertIsNone(today.get_overview("today", fx.COMPANY)["waste_drafts"])
+		waste.delete()
+
+	# ------------------------------------------------------------------ «قبل إغلاق الوردية»
+
+	def test_before_closing_the_shift(self):
+		# This user's shift left open by another test is closed out of the way.
+		for name in frappe.get_all("Resto Shift", filters={"status": "Open", "user": "Administrator"}, pluck="name"):
+			frappe.db.set_value("Resto Shift", name, "status", "Closed")
+		shift.open_shift(json.dumps({"Cash": 0}))
+		order = self.takeaway()
+		floor.send_to_kitchen(order)
+
+		lines = {line["key"]: line for line in shift.close_checklist()["lines"]}
+		self.assertEqual(list(lines), ["orders", "tickets", "waste", "prep", "below_zero", "shifts"])
+		self.assertFalse(lines["orders"]["ok"])
+		self.assertEqual([i["order"] for i in lines["orders"]["items"]], [order])
+		self.assertFalse(lines["tickets"]["ok"])
+		self.assertEqual(lines["tickets"]["link"], {"page": "resto-kitchen"})
+
+		data = shift.closing_data()
+		self.assertEqual(data["checklist"]["lines"][0]["key"], "orders")
+		amounts = lambda d: json.dumps({x["mode_of_payment"]: x["expected_amount"] for x in d["rows"]})  # noqa: E731
+		# Resto Settings may keep the shift open while an order is.
+		setting(block_close_with_open_orders=1)
+		self.assertEqual(shift.closing_data()["block_open_orders"], 1)
+		self.assertRaises(frappe.ValidationError, shift.close_shift, amounts(data))
+
+		bill = floor.get_bill(order)
+		floor.settle(order, json.dumps([{"mode_of_payment": "Cash", "amount": bill["payable"]}]), None, bill["payable"])
+		lines = {line["key"]: line for line in shift.close_checklist()["lines"]}
+		self.assertTrue(lines["orders"]["ok"])
+		self.assertIsNone(lines["orders"]["link"])
+
+		setting(shift_checklist=0)
+		self.assertIsNone(shift.close_checklist())
+		data = shift.closing_data()
+		self.assertIsNone(data["checklist"])
+		shift.close_shift(amounts(data))
+
+	# ------------------------------------------------------------------ Sales Analysis
+
+	def test_sales_analysis_sets_each_month_against_the_one_before(self):
+		from resto.resto.report.resto_sales_analysis import resto_sales_analysis as report
+
+		order = self.takeaway()
+		bill = floor.get_bill(order)
+		floor.settle(order, json.dumps([{"mode_of_payment": "Cash", "amount": bill["payable"]}]))
+		first = get_first_day(nowdate())
+		filters = {"company": fx.COMPANY, "from_date": add_months(first, -1), "to_date": nowdate(), "group_by": "Month"}
+		columns, data = report.execute(dict(filters))[:2]
+		self.assertIn("change", [c["fieldname"] for c in columns])
+		row = next(r for r in data if r["group"] == str(first)[:7])
+		# This month so far against the same days of the month before, not all of it.
+		end = getdate(nowdate())
+		prev_end = get_last_day(add_months(first, -1)) if end == get_last_day(first) else min(add_months(end, -1), get_last_day(add_months(first, -1)))
+		before = flt(
+			frappe.db.sql(
+				"""select sum(base_net_total) from `tabSales Invoice`
+				where docstatus = 1 and company = %s and posting_date between %s and %s""",
+				(fx.COMPANY, add_months(first, -1), prev_end),
+			)[0][0]
+		)
+		if before:
+			self.assertAlmostEqual(flt(row["change"]), (flt(row["net_sales"]) - before) / before * 100, 2)
+		else:
+			self.assertIsNone(row["change"])
+
+		setting(sales_month_change=0)
+		columns = report.execute(dict(filters))[0]
+		self.assertNotIn("change", [c["fieldname"] for c in columns])
+		# Other groupings never have it.
+		setting(sales_month_change=1)
+		columns = report.execute({**filters, "group_by": "Day"})[0]
+		self.assertNotIn("change", [c["fieldname"] for c in columns])

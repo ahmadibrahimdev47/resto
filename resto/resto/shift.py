@@ -576,6 +576,8 @@ def closing_data():
 	from resto.resto.doctype.resto_order.resto_order import ACTIVE
 
 	report["open_orders"] = frappe.db.count("Resto Order", {"status": ("in", ACTIVE), "pos_profile": shift.pos_profile})
+	report["checklist"] = before_close(shift)
+	report["block_open_orders"] = int(_block_open_orders())
 	return report
 
 
@@ -610,6 +612,12 @@ def close_shift(amounts):
 	first (it holds the shift row), and none is linked to it after."""
 	require_role(CASHIER)
 	shift = _own_shift(lock=True)
+	if _block_open_orders():
+		# Resto Settings may keep the shift open while orders are (D-326).
+		from resto.resto.doctype.resto_order.resto_order import ACTIVE
+
+		if frappe.db.count("Resto Order", {"status": ("in", ACTIVE), "pos_profile": shift.pos_profile}):
+			frappe.throw(_("Orders are still open: pay or cancel them before closing the shift"), title=_("Open Orders"))
 	amounts = json.loads(amounts) if isinstance(amounts, str) else (amounts or {})
 	figures = compute(shift)
 	for row in figures["rows"]:
@@ -653,6 +661,97 @@ def close_shift(amounts):
 	report = _report(shift, figures)
 	report["closing"] = shift.name
 	return report
+
+
+# --------------------------------------------------------------------------- «قبل إغلاق الوردية» (D-326)
+
+
+def _block_open_orders():
+	return bool(cint(get_settings().get("block_close_with_open_orders")))
+
+
+@frappe.whitelist()
+def close_checklist():
+	"""What to look at before closing the shift, from the shift menu."""
+	require_role(CASHIER)
+	return before_close(_own_shift())
+
+
+def before_close(shift):
+	"""The checklist before closing a shift: each line done (✓) or to look at (!), with where it
+	opens. Warns only, unless Resto Settings blocks the close while orders are open."""
+	if not cint(get_settings().get("shift_checklist")):
+		return None
+	from resto.resto.doctype.resto_order.resto_order import ACTIVE
+
+	lines = []
+
+	def line(key, count, todo, done, link=None, items=None):
+		lines.append({"key": key, "ok": int(not count), "count": count, "text": todo if count else done, "link": link if count else None, "items": items or []})
+
+	orders = frappe.get_all(
+		"Resto Order",
+		filters={"status": ("in", ACTIVE), "pos_profile": shift.pos_profile},
+		fields=["name", "order_type", "resto_table", "order_no"],
+		order_by="opened_at asc",
+	)
+	line(
+		"orders",
+		len(orders),
+		_("{0} order(s) still open").format(len(orders)),
+		_("No order is open"),
+		items=[{"order": o.name, "label": _order_label(o)} for o in orders],
+	)
+	tickets = frappe.db.count(
+		"Resto Kitchen Ticket",
+		{"status": ("in", ("New", "In Progress", "Ready")), "ticket_type": "Order", "sent_at": (">=", shift.opening_time)},
+	)
+	line("tickets", tickets, _("{0} kitchen ticket(s) not served").format(tickets), _("Every kitchen ticket was served"), {"page": "resto-kitchen"})
+	waste = frappe.db.count("Resto Waste", {"docstatus": 0, "company": shift.company})
+	line(
+		"waste",
+		waste,
+		_("{0} waste record(s) awaiting the manager's approval").format(waste),
+		_("No waste awaits approval"),
+		{"list": "Resto Waste", "filters": {"docstatus": 0}},
+	)
+	prep = frappe.db.count("Resto Prep", {"docstatus": 0, "company": shift.company})
+	line("prep", prep, _("{0} prep entry(ies) still a draft").format(prep), _("No prep entry is left as a draft"), {"list": "Resto Prep", "filters": {"docstatus": 0}})
+	below = _prepared_below_zero(shift.company)
+	line(
+		"below_zero",
+		below,
+		_("{0} prepared ingredient(s) below zero").format(below),
+		_("No prepared ingredient is below zero"),
+		{"report": "Resto Negative Prepared Stock", "filters": {"company": shift.company}},
+	)
+	others = frappe.get_all(
+		"Resto Shift", filters={"status": "Open", "name": ("!=", shift.name), "docstatus": ("<", 2)}, fields=["name", "user"]
+	)
+	line(
+		"shifts",
+		len(others),
+		_("{0} other shift(s) open: {1}").format(len(others), ", ".join(frappe.utils.get_fullname(o.user) for o in others)),
+		_("No other shift is open"),
+		{"list": "Resto Shift", "filters": {"status": "Open"}},
+	)
+	return {"lines": lines, "todo": sum(1 for x in lines if not x["ok"]), "block_open_orders": int(_block_open_orders())}
+
+
+def _order_label(o):
+	if o.resto_table:
+		return _("Table {0}", context="Resto").format(o.resto_table)
+	return f"{_(o.order_type, context='Resto')} #{o.order_no or o.name}"
+
+
+def _prepared_below_zero(company):
+	try:
+		from resto.resto.report.resto_negative_prepared_stock import resto_negative_prepared_stock as report
+
+		return len(report.execute({"company": company})[1])
+	except Exception:
+		frappe.log_error("Resto shift checklist: prepared below zero")
+		return 0
 
 
 def _set_remark(je, text):

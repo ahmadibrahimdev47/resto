@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, nowdate
 
-from resto.resto import approval, billing, kitchen, packaging, pricing, printing, shift, sides
+from resto.resto import approval, billing, kitchen, packaging, pricing, printing, shift, sides, sold_out
 from resto.resto.doctype.resto_modifier_group.resto_modifier_group import groups_for_item
 from resto.resto.doctype.resto_order.resto_order import ACTIVE, default_service_percent, discount_limit
 from resto.resto.utils import (
@@ -241,6 +241,8 @@ def get_floor():
 		**dict(zip(("can_order", "no_order_reason"), shift.ordering_allowed())),
 		# Above this discount a waiter or cashier needs a manager's PIN (D-204).
 		"discount_limit": discount_limit(),
+		# The dishes sold out today (D-326), shown faded on the menu, and whether this user marks them.
+		"sold_out": sold_out.state(),
 		# The screen's header and the order's total (D-214).
 		"brand": (frappe.get_cached_value("Company", settings.company, "company_name") if settings.company else "") or "",
 		"user_name": frappe.utils.get_fullname(),
@@ -422,6 +424,11 @@ def _tax_added(pos_profile):
 @frappe.whitelist()
 def get_menu():
 	require_role(*STAFF)
+	return menu_data()
+
+
+def menu_data():
+	"""The menu as the floor shows it (also the dishes the kitchen can mark sold out, D-326)."""
 	settings = get_settings()
 	price_list = pricing.base_price_list(settings)
 	if not price_list:
@@ -790,9 +797,12 @@ def add_items(order, items, view=0, op=None, kitchen_printed=0):
 	doc, done = _get_order_once(order, op)
 	if done:
 		return _order_view(doc) if cint(view) else doc.name
+	items = _loads(items, [])
 	if not cint(kitchen_printed):
 		shift.require_ordering()
-	for it in _loads(items, []):
+		# A dish sold out today is not taken (D-326); one already cooked from a paper is recorded.
+		sold_out.check_items([it.get("item_code") for it in items])
+	for it in items:
 		qty = flt(it.get("qty") or 1)
 		same = _plain_unsent_line(doc, it)
 		if same:
@@ -854,6 +864,7 @@ def update_line(order, line, qty=None, notes=None, course=None, hold=None, view=
 		row.hold = cint(hold)
 	if qty is not None and flt(qty) > old_qty and not cint(kitchen_printed):
 		shift.require_ordering()  # more dishes is ordering (not when already cooked from a paper, D-219)
+		sold_out.check_items([row.item_code])  # none more of a dish sold out today (D-326)
 	_reopen_if_billed(doc)
 	_save(doc)
 	return _order_view(doc) if cint(view) else doc.name

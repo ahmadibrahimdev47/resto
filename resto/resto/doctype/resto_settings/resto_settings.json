@@ -68,6 +68,20 @@
   "auto_free_table_after_payment",
   "reservation_hold_minutes",
   "business_day_start_hour",
+  "follow_up_section",
+  "attention_box",
+  "long_table_minutes",
+  "kitchen_late_minutes",
+  "attention_reorder",
+  "waste_approval_card",
+  "sales_month_change",
+  "column_break_follow_up",
+  "shift_checklist",
+  "block_close_with_open_orders",
+  "sold_out_enabled",
+  "sold_out_cashier",
+  "sold_out_kitchen",
+  "sold_out_waiter",
   "service_section",
   "service_charge_percent",
   "service_charge_account",
@@ -529,6 +543,98 @@
    "label": "Business Day Starts At (Hour)"
   },
   {
+   "fieldname": "follow_up_section",
+   "fieldtype": "Section Break",
+   "label": "Daily Follow-up",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "attention_box",
+   "fieldtype": "Check",
+   "label": "Show «Needs Your Attention» on Today's Overview",
+   "default": "1",
+   "description": "Open tables, late kitchen tickets and bills asked for but not paid, refreshed every minute."
+  },
+  {
+   "fieldname": "long_table_minutes",
+   "fieldtype": "Int",
+   "label": "A Table Is Open Too Long After (Minutes)",
+   "default": "90",
+   "depends_on": "attention_box"
+  },
+  {
+   "fieldname": "kitchen_late_minutes",
+   "fieldtype": "Int",
+   "label": "A Kitchen Ticket Is Late After (Minutes)",
+   "default": "20",
+   "description": "The kitchen screen turns a ticket red at this time, and orange at half of it."
+  },
+  {
+   "fieldname": "attention_reorder",
+   "fieldtype": "Check",
+   "label": "Show the Items to Reorder in «Needs Your Attention»",
+   "default": "1",
+   "depends_on": "attention_box",
+   "description": "Items whose stock in a store is at or below the reorder level set on the item."
+  },
+  {
+   "fieldname": "waste_approval_card",
+   "fieldtype": "Check",
+   "label": "Show «Waste Awaiting Your Approval» on Today's Overview",
+   "default": "1"
+  },
+  {
+   "fieldname": "sales_month_change",
+   "fieldtype": "Check",
+   "label": "Show the Change From the Previous Month in Sales Analysis",
+   "default": "1"
+  },
+  {
+   "fieldname": "column_break_follow_up",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "shift_checklist",
+   "fieldtype": "Check",
+   "label": "Show «Before Closing the Shift»",
+   "default": "1",
+   "description": "Open orders, kitchen tickets not served, waste and prep not approved, and other open shifts, in the shift menu and when closing it."
+  },
+  {
+   "fieldname": "block_close_with_open_orders",
+   "fieldtype": "Check",
+   "label": "Block Closing the Shift With Open Orders",
+   "default": "0"
+  },
+  {
+   "fieldname": "sold_out_enabled",
+   "fieldtype": "Check",
+   "label": "Let Staff Mark a Dish «Sold Out Today»",
+   "default": "1",
+   "description": "The dish cannot be added to an order until the next business day starts."
+  },
+  {
+   "fieldname": "sold_out_cashier",
+   "fieldtype": "Check",
+   "label": "The Cashier May Mark It",
+   "default": "1",
+   "depends_on": "sold_out_enabled"
+  },
+  {
+   "fieldname": "sold_out_kitchen",
+   "fieldtype": "Check",
+   "label": "The Kitchen May Mark It",
+   "default": "1",
+   "depends_on": "sold_out_enabled"
+  },
+  {
+   "fieldname": "sold_out_waiter",
+   "fieldtype": "Check",
+   "label": "The Waiter May Mark It",
+   "default": "0",
+   "depends_on": "sold_out_enabled"
+  },
+  {
    "fieldname": "service_section",
    "fieldtype": "Section Break",
    "label": "Service Charge"
@@ -742,7 +848,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 20:00:00.000000",
+ "modified": "2026-12-07 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

@@ -8,7 +8,18 @@ opens are the same by construction, and the tests hold them to it.
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, flt, get_first_day, get_first_day_of_week, getdate, nowdate
+from frappe.utils import (
+	add_days,
+	add_to_date,
+	cint,
+	flt,
+	get_datetime,
+	get_first_day,
+	get_first_day_of_week,
+	getdate,
+	now_datetime,
+	nowdate,
+)
 
 from resto.resto.utils import get_settings, require_role
 
@@ -73,7 +84,9 @@ def get_overview(period="shift", company=None):
 		**floor_now(company),
 		**accounts(company),
 		"stock_value": _optional(stock_value, company),
-		"short_items": _optional(short_items, company),
+		# The short items are listed in «محتاج انتباهك» when it shows them (D-326); else their card.
+		"short_items": None if reorder_in_attention() else _optional(short_items, company),
+		"waste_drafts": waste_drafts(company),
 		"food_cost": _optional(food_cost, dates),
 		"depreciation": _optional(depreciation_status, company),
 	}
@@ -273,3 +286,208 @@ def food_cost(dates):
 	label = _("Total Food Cost %")
 	value = next((s["value"] for s in summary if s["label"] == label), 0)
 	return {"value": flt(value), "link": report_link("Resto Food Cost", filters)}
+
+
+# --------------------------------------------------------------------------- «محتاج انتباهك» (D-326)
+
+
+def attention_on():
+	return bool(cint(get_settings().get("attention_box")))
+
+
+def reorder_in_attention():
+	return attention_on() and bool(cint(get_settings().get("attention_reorder")))
+
+
+def waste_drafts(company):
+	"""Waste the kitchen recorded and a manager has not approved yet: how many, and their cost as
+	estimated on the draft. The link lists them."""
+	if not cint(get_settings().get("waste_approval_card")):
+		return None
+	rows = frappe.get_all("Resto Waste", filters={"docstatus": 0, "company": company}, fields=["total_amount"])
+	return {
+		"value": len(rows),
+		"amount": flt(sum(flt(r.total_amount) for r in rows)),
+		"link": list_link("Resto Waste", {"docstatus": 0, "company": company}),
+	}
+
+
+@frappe.whitelist()
+def get_attention(company=None):
+	"""What needs the manager now, read again every minute by the board: tables open too long,
+	kitchen tickets late, bills asked for and not paid, and the items to reorder. Each row says
+	where it opens."""
+	require_role("Accounts Manager")
+	if not attention_on():
+		return None
+	company = company or default_company()
+	now = now_datetime()
+	rows = long_tables(company, now) + late_tickets(now) + unpaid_bills(company, now)
+	return {"rows": rows, "reorder": reorder_items(company) if reorder_in_attention() else None}
+
+
+def _minutes(since, now):
+	return max(int((now - get_datetime(since)).total_seconds() // 60), 0) if since else 0
+
+
+def _order_label(order_type, table, order_no, name):
+	if table:
+		return _("Table {0}", context="Resto").format(table)
+	return f"{_(order_type, context='Resto')} #{order_no or name}"
+
+
+LIMIT = 20
+
+
+def long_tables(company, now):
+	after = cint(get_settings().get("long_table_minutes")) or 90
+	orders = frappe.get_all(
+		"Resto Order",
+		filters={
+			"status": ("in", OPEN_STATUSES),
+			"company": company,
+			"order_type": "Dine In",
+			"resto_table": ("is", "set"),
+			"opened_at": ("<=", add_to_date(now, minutes=-after)),
+		},
+		fields=["name", "resto_table", "opened_at"],
+		order_by="opened_at asc",
+		limit=LIMIT,
+	)
+	return [
+		{
+			"kind": "table",
+			"title": _("Table {0}", context="Resto").format(o.resto_table),
+			"note": _("Open for a long time", context="Resto Today"),
+			"minutes": _minutes(o.opened_at, now),
+			"link": {"page": "resto-floor", "order": o.name},
+		}
+		for o in orders
+	]
+
+
+def late_tickets(now):
+	from resto.resto.kitchen import late_minutes
+
+	late = late_minutes()
+	tickets = frappe.get_all(
+		"Resto Kitchen Ticket",
+		filters={"status": ("in", ("New", "In Progress")), "ticket_type": "Order", "sent_at": ("is", "set")},
+		fields=["name", "resto_order", "order_type", "resto_table", "order_no", "station", "sent_at", "recalled_at"],
+		order_by="sent_at asc",
+		limit=200,
+	)
+	rows = []
+	for t in tickets:
+		# Brought back to the kitchen: timed from then, as the kitchen screen times it.
+		minutes = _minutes(t.recalled_at or t.sent_at, now)
+		if minutes < late:
+			continue
+		rows.append(
+			{
+				"kind": "ticket",
+				"order": t.resto_order,
+				"title": _order_label(t.order_type, t.resto_table, t.order_no, t.resto_order),
+				"note": _("Late in the kitchen", context="Resto Today") + (f" · {t.station}" if t.station else ""),
+				"minutes": minutes,
+				"link": {"page": "resto-kitchen"},
+			}
+		)
+	rows.sort(key=lambda r: -r["minutes"])
+	return rows[:LIMIT]
+
+
+def unpaid_bills(company, now):
+	orders = frappe.get_all(
+		"Resto Order",
+		filters={"status": "Bill Requested", "company": company},
+		fields=["name", "order_type", "resto_table", "order_no", "bill_requested_at", "opened_at"],
+		order_by="bill_requested_at asc",
+		limit=LIMIT,
+	)
+	return [
+		{
+			"kind": "bill",
+			"title": _order_label(o.order_type, o.resto_table, o.order_no, o.name),
+			"note": _("Bill asked for and not paid", context="Resto Today"),
+			"minutes": _minutes(o.bill_requested_at or o.opened_at, now),
+			"since": 1,
+			"link": {"page": "resto-floor", "order": o.name},
+		}
+		for o in orders
+	]
+
+
+def reorder_items(company):
+	"""Items at or below the reorder level set on the item for a store (the Item's own Reorder
+	table), as the current stock report counts them: what the store holds now, and the level."""
+	from resto.resto.report.resto_current_stock.resto_current_stock import _reorder_levels
+
+	levels = _reorder_levels(frappe._dict(company=company))
+	if not levels:
+		return {"rows": [], "link": report_link("Resto Current Stock", _stock_filters(company))}
+	held = {
+		(b.item_code, b.warehouse): flt(b.actual_qty)
+		for b in frappe.get_all(
+			"Bin",
+			filters={"item_code": ("in", list({k[0] for k in levels}))},
+			fields=["item_code", "warehouse", "actual_qty"],
+		)
+	}
+	rows = []
+	for (item_code, warehouse), level in levels.items():
+		qty = held.get((item_code, warehouse), 0)
+		if qty <= level.level:
+			rows.append(
+				{
+					"item_code": item_code,
+					"item_name": level.item_name,
+					"warehouse": warehouse,
+					"uom": level.stock_uom,
+					"qty": qty,
+					"level": level.level,
+					# As the report suggests: the reorder quantity, or at least back up to the level.
+					"to_order": max(level.qty, level.level - qty),
+				}
+			)
+	rows.sort(key=lambda r: (r["qty"] / r["level"] if r["level"] else 0, r["item_name"] or r["item_code"]))
+	return {"rows": rows, "link": report_link("Resto Current Stock", _stock_filters(company))}
+
+
+def _stock_filters(company):
+	return {"company": company, "from_date": nowdate(), "to_date": nowdate(), "short_only": 1}
+
+
+@frappe.whitelist()
+def reorder_purchase(company=None):
+	"""A new Purchase Invoice, not saved, with the items to reorder at their suggested quantity, each
+	to its store and the stock updated: the manager picks the supplier, checks the prices and saves."""
+	require_role("Accounts Manager")
+	company = company or default_company()
+	items = (reorder_items(company) or {}).get("rows") or []
+	if not items:
+		frappe.throw(_("No item is at or below its reorder level"))
+	pi = frappe.new_doc("Purchase Invoice")
+	pi.company = company
+	pi.update_stock = 1
+	pi.posting_date = nowdate()
+	for r in items:
+		pi.append(
+			"items",
+			{
+				"item_code": r["item_code"],
+				"item_name": r["item_name"],
+				"qty": r["to_order"],
+				"uom": r["uom"],
+				"stock_uom": r["uom"],
+				"conversion_factor": 1,
+				"warehouse": r["warehouse"],
+			},
+		)
+	try:
+		# The prices and accounts ERPNext fills for each item, as when it is picked on the form.
+		pi.set_missing_values()
+	except Exception:
+		frappe.clear_messages()
+		frappe.log_error("Resto Today: reorder purchase defaults")
+	return pi.as_dict()
