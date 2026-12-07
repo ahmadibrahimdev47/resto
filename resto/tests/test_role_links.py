@@ -335,7 +335,7 @@ def user_with_email(email, role):
 
 class TestAppIconLanding(IntegrationTestCase):
 	"""The app icon opens /restaurant, which sends each user to a restaurant page they may open
-	(D-240): the kitchen to its screen, every other Resto role to the floor."""
+	(D-240): the kitchen to its screen, a manager to «لوحة اليوم» (D-304), every other Resto role to the floor."""
 
 	@classmethod
 	def setUpClass(cls):
@@ -366,7 +366,7 @@ class TestAppIconLanding(IntegrationTestCase):
 			"Resto Cashier": "/desk/resto-floor",
 			"Resto Waiter": "/desk/resto-floor",
 			"Resto Host": "/desk/resto-floor",
-			"Resto Manager": "/desk/resto-floor",
+			"Resto Manager": "/desk/resto-today",
 		}
 		for role, route in expected.items():
 			with self.subTest(role=role):

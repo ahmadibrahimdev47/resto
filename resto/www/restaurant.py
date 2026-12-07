@@ -1,8 +1,9 @@
 """/restaurant: where the app icon of the apps screen lands (D-240).
 
-Each user goes to the first restaurant page they may open: the floor for waiters, cashiers, hosts
-and managers, the kitchen screen for the kitchen, otherwise the recipes or the desk. A fixed route
-sent the kitchen to the floor, which it is not allowed to open.
+Each user goes to the first restaurant page they may open: «لوحة اليوم» for managers (D-304), the
+floor for waiters, cashiers and hosts, the kitchen screen for the kitchen, otherwise the recipes or
+the desk. A fixed route sent the kitchen to the floor, which it is not allowed to open. The same
+route is where restaurant staff land after signing in (resto.resto.landing).
 """
 
 from urllib.parse import quote
@@ -12,7 +13,7 @@ import frappe
 no_cache = 1
 
 # In order: the first one the user may open.
-PAGES = ("resto-floor", "resto-kitchen", "resto-analytics")
+PAGES = ("resto-today", "resto-floor", "resto-kitchen", "resto-analytics")
 
 
 def landing_route():

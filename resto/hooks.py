@@ -85,6 +85,8 @@ doc_events = {
 # Recipe costs follow purchase prices: refresh them every night.
 # A password sign-in opens a lock screen PIN locked by wrong tries (D-216).
 on_login = "resto.resto.approval.on_login"
+# Restaurant staff land on their own screen after signing in (D-304).
+get_website_user_home_page = "resto.resto.landing.home_page"
 
 scheduler_events = {
 	"daily": ["resto.api.refresh_recipe_costs"],

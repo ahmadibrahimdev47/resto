@@ -323,6 +323,9 @@ def setup():
 	grant_report_roles(FINANCIAL_REPORTS, MANAGER)
 	grant_report_roles(STOCK_REPORTS, MANAGER)
 	keep_money_from_the_kitchen()
+	from resto.resto.landing import clear_home_pages
+
+	clear_home_pages()
 
 
 # The kitchen has nothing to do with bills or money (D-242). Rights Resto gave it before, taken
