@@ -265,6 +265,8 @@ const dur = (minutes) => {
 	return h ? __("{0} h {1} min", [h, String(m % 60).padStart(2, "0")]) : __("{0} min", [m]);
 };
 const minutes_since = (dt) => (dt ? Math.max(0, Math.floor((Date.now() - frappe.datetime.str_to_obj(dt).getTime()) / 60000)) : 0);
+// A dialog whose primary action cannot be undone (a cancel): its button in red.
+const danger_primary = (d) => d.get_primary_btn().removeClass("btn-primary").addClass("btn-danger");
 const fmt_qty = (q) => (flt(q) % 1 ? flt(q).toFixed(2).replace(/0$/, "") : String(cint(q)));
 
 // Changes made on the order screen and not yet saved on the server (D-213): kept in this browser,
@@ -1321,6 +1323,7 @@ class RestoFloor {
 				d.hide();
 			},
 		});
+		danger_primary(d);
 		d.show();
 	}
 
@@ -1498,7 +1501,7 @@ class RestoFloor {
 			$b.find(".rf-cpick").toggle(!!p).html(
 				p
 					? `<span class="rf-cok">✓</span><b>${esc(p.customer_name || p.name)}</b>${p.mobile_no ? `<span class="rf-muted"> · <bdi dir="ltr">${esc(p.mobile_no)}</bdi></span>` : ""}
-						<span class="rf-spacer"></span><button class="btn btn-xs btn-default" data-c="change">${__("Change", null, "Resto")}</button>`
+						<span class="rf-spacer"></span><button class="btn btn-xs btn-default" data-c="change">${__("Change", null, "Resto Customer")}</button>`
 					: ""
 			);
 			$b.find(".rf-cfind").toggle(!p && !st.adding);
@@ -4451,7 +4454,7 @@ class RestoFloor {
 				)
 			);
 		}
-		frappe.prompt(
+		const d = frappe.prompt(
 			fields,
 			async (v) => {
 				const cooked = resto.cooked_values(sent, v, (d) => d.name);
@@ -4463,6 +4466,7 @@ class RestoFloor {
 			__("Cancel Order"),
 			__("Cancel Order")
 		);
+		danger_primary(d);
 	}
 
 	// ------------------------------------------------------------------ payment
@@ -4613,7 +4617,7 @@ class RestoFloor {
 			else if (over) note = __("Card and bank payments cannot be more than the bill; only cash can give change");
 			let action = "";
 			if (unsure || over) note = esc(note);
-			else if (rest > EPS && !bill.on_account_customer && bill.allow_partial_payment && !bill.registered_customer) {
+			else if (rest > EPS && paid() > EPS && !bill.on_account_customer && bill.allow_partial_payment && !bill.registered_customer) {
 				// The way out right here, not in another dialog (D-317).
 				note = esc(__("A rest cannot stay on the walk-in customer: register them as a customer first"));
 				action = ` <button class="rf-btn rf-sm rf-btn-p" data-p="register">${__("Register as a Customer")}</button>`;
