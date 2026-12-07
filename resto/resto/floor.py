@@ -680,8 +680,8 @@ def add_customer(customer_name=None, phone=None, address=None):
 	phone = _phone(phone)
 	known = _customer_by_phone(phone)
 	if known:
-		return dict(_customer_row(known), existing=1)
-	return dict(_customer_row(_new_customer(customer_name, phone, address)), existing=0)
+		return frappe._dict(_customer_row(known), existing=1)
+	return frappe._dict(_customer_row(_new_customer(customer_name, phone, address)), existing=0)
 
 
 @frappe.whitelist(methods=["POST"])
