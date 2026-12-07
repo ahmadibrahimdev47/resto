@@ -574,13 +574,22 @@ def _leaf(doctype, value):
 	return frappe.db.get_value(doctype, {"is_group": 0}, "name", order_by="lft")
 
 
+# A phone shorter than this is a typing slip, not a number to keep a customer by.
+MIN_PHONE_DIGITS = 7
+
+
 def _new_customer(name, phone, address=None):
-	"""A Customer made at the counter (cashier), always with a phone (one customer per phone): the
-	phone goes on its primary contact (ERPNext makes it), the delivery address is kept as typed."""
-	require_role(CASHIER)
+	"""A Customer made from the floor (D-317): by whoever takes the order, with the phone when there is
+	one (one customer per phone; it goes on the primary contact ERPNext makes), and the delivery address
+	as typed."""
+	require_role(*STAFF)
 	name = (name or "").strip()
 	if not name:
 		frappe.throw(_("Enter the customer's name"))
+	if phone and len(phone) < MIN_PHONE_DIGITS:
+		frappe.throw(
+			_("Phone {0} looks incomplete: correct it, or clear it to save the customer without a phone").format(phone)
+		)
 	selling = frappe.get_cached_doc("Selling Settings")
 	doc = frappe.get_doc(
 		{
@@ -635,9 +644,47 @@ def _customer_details(customer, customer_name, phone, address, new_customer, ord
 				indicator="blue",
 			)
 			return known, customer_name or c.customer_name, phone, (address or c.resto_address) if delivery else address
-		if cint(new_customer) and (customer_name or "").strip():
-			return _new_customer(customer_name, phone, address if delivery else None), customer_name.strip(), phone, address
+	if cint(new_customer):
+		# Saved as a customer (D-317): a new phone with its name, or a name the cashier chose to save
+		# without a phone. A phone alone names nobody.
+		if not (customer_name or "").strip():
+			frappe.throw(_("Enter the customer's name, or clear the phone"))
+		return _new_customer(customer_name, phone, address if delivery else None), customer_name.strip(), phone, address
 	return None, customer_name, phone, address
+
+
+def _customer_row(name):
+	return frappe.db.get_value(
+		"Customer", name, ["name", "customer_name", "mobile_no", "resto_address"], as_dict=True
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def add_customer(customer_name=None, phone=None, address=None):
+	"""«+ إضافة عميل جديد» (D-317): the customer made now, to be picked on the order. A phone that is
+	already a customer's gives that customer instead (existing=1)."""
+	require_role(*STAFF)
+	phone = _phone(phone)
+	known = _customer_by_phone(phone)
+	if known:
+		return dict(_customer_row(known), existing=1)
+	return dict(_customer_row(_new_customer(customer_name, phone, address)), existing=0)
+
+
+@frappe.whitelist(methods=["POST"])
+def register_order_customer(order, customer_name=None, phone=None, address=None):
+	"""«تسجيله كعميل» (D-317): the name typed on an order becomes a customer (or the customer its phone
+	is already), linked to the order, so its bill is theirs and a rest may stay owed."""
+	require_role(*STAFF)
+	doc = _get_order(order)
+	row = add_customer(customer_name or doc.customer_name, phone or doc.phone, address)
+	doc.customer = row.name
+	doc.customer_name = row.customer_name
+	doc.phone = _phone(row.mobile_no) or doc.phone
+	if doc.order_type == "Delivery" and not doc.address:
+		doc.address = row.resto_address
+	_save(doc)
+	return row
 
 
 # --------------------------------------------------------------------------- orders

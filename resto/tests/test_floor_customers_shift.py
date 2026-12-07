@@ -80,11 +80,35 @@ class TestFloorCustomers(IntegrationTestCase):
 		again = frappe.get_doc("Resto Order", floor.create_order(order_type="Delivery", customer=customer))
 		self.assertEqual((again.customer_name, again.phone, again.address), ("Karim Searchable", phone, "Tower 7, Maadi"))
 
-	def test_a_waiter_cannot_create_a_customer(self):
+	def test_a_waiter_saves_a_customer_too(self):
+		"""Whoever takes the order saves its customer (D-317)."""
 		frappe.set_user("waiter@resto.test")
-		self.assertRaises(
-			frappe.PermissionError, floor.create_order, order_type="Takeaway", customer_name="Nobody", phone=self.phone("4"), new_customer=1
-		)
+		order = floor.create_order(order_type="Takeaway", customer_name="Waiter Guest", phone=self.phone("4"), new_customer=1)
+		self.assertTrue(frappe.db.get_value("Resto Order", order, "customer"))
+
+	def test_an_incomplete_phone_or_a_phone_alone_is_asked_about(self):
+		self.assertRaises(frappe.ValidationError, floor.create_order, order_type="Takeaway", customer_name="Short", phone="08888", new_customer=1)
+		self.assertRaises(frappe.ValidationError, floor.create_order, order_type="Takeaway", phone=self.phone("8"), new_customer=1)
+
+	def test_add_customer_and_register_the_order_name(self):
+		phone = self.phone("9")
+		row = floor.add_customer("Added Here", phone)
+		self.assertEqual((row.customer_name, row.mobile_no, row.existing), ("Added Here", phone, 0))
+		# The same phone again gives the same customer.
+		self.assertEqual(floor.add_customer("Someone Else", phone).name, row.name)
+		self.assertEqual(floor.add_customer("Someone Else", phone).existing, 1)
+
+		# A name typed on the order only, then registered from the payment dialog.
+		from resto.resto import billing
+
+		order = floor.create_order(order_type="Takeaway", customer_name="Typed Only")
+		doc = frappe.get_doc("Resto Order", order)
+		self.assertIsNone(billing.registered_customer(doc))
+		new_phone = self.phone("0")
+		made = floor.register_order_customer(order, phone=new_phone)
+		doc.reload()
+		self.assertEqual((doc.customer, doc.customer_name, doc.phone), (made.name, "Typed Only", new_phone))
+		self.assertEqual(billing.registered_customer(doc), made.name)
 
 	def test_order_info_links_a_new_customer(self):
 		order = floor.create_order(order_type="Takeaway", customer_name="Walk In")
@@ -93,12 +117,18 @@ class TestFloorCustomers(IntegrationTestCase):
 		floor.update_order_info(order, customer="")
 		self.assertFalse(frappe.db.get_value("Resto Order", order, "customer"))
 
-	def test_a_name_alone_saves_no_customer(self):
+	def test_a_name_alone_stays_on_the_order_or_is_saved_without_a_phone(self):
+		"""The cashier is asked (D-317): «على الطلب فقط» sends new_customer=0, «حفظه كعميل» sends 1."""
 		before = frappe.db.count("Customer")
-		order = floor.create_order(order_type="Takeaway", customer_name="Just A Name", new_customer=1)
+		order = floor.create_order(order_type="Takeaway", customer_name="Just A Name", new_customer=0)
 		self.assertFalse(frappe.db.get_value("Resto Order", order, "customer"))
 		self.assertEqual(frappe.db.get_value("Resto Order", order, "customer_name"), "Just A Name")
 		self.assertEqual(frappe.db.count("Customer"), before)
+
+		order = floor.create_order(order_type="Takeaway", customer_name="No Phone Guest", new_customer=1)
+		customer = frappe.db.get_value("Resto Order", order, "customer")
+		self.assertEqual(frappe.db.get_value("Customer", customer, "customer_name"), "No Phone Guest")
+		self.assertFalse(frappe.db.get_value("Customer", customer, "mobile_no"))
 
 	def test_another_customers_phone_is_refused_and_a_known_phone_links(self):
 		a_phone, b_phone = self.phone("6"), self.phone("7")

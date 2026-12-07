@@ -125,6 +125,12 @@ class TestPaymentSources(IntegrationTestCase):
 		frappe.clear_document_cache("Resto Settings", "Resto Settings")
 		frappe.set_user(CASHIER)
 
+	def test_a_bill_offers_the_sources_methods_only(self):
+		"""D-316: the drawer gives the cash method; a source with no method takes no bill payments."""
+		self.assertEqual(sources.bill_modes(["Cash", "Credit Card"]), ["Cash"])
+		set_rows("payment_sources", "Resto Payment Source", [])
+		self.assertEqual(sources.bill_modes(["Cash", "Credit Card"]), ["Cash", "Credit Card"])
+
 	def test_the_buttons_offer_the_listed_sources(self):
 		doc = frappe.get_doc("Resto Shift", self.shift)
 		self.assertEqual([s["label"] for s in sources.public(doc, sources.OUT)], ["Drawer", "Safe", "Wallet"])

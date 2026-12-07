@@ -78,6 +78,26 @@ def sources(shift, kind):
 	return [_source(m, m, m, True) for m in _shift_modes(shift, kind)]
 
 
+def bill_modes(modes):
+	"""The payment methods a bill offers (D-316). With sources listed, only theirs: a source's own
+	method, and for the drawer without one the profile's cash method. A source with no method (the
+	main safe) takes no bill payments. With none listed, or none of theirs on the profile, every
+	method of the POS Profile, as before."""
+	from resto.resto import shift as shifts
+
+	modes = list(modes)
+	rows = configured()
+	if not rows:
+		return modes
+	wanted = set()
+	for r in rows:
+		if r.mode_of_payment:
+			wanted.add(r.mode_of_payment)
+		elif cint(r.affects_drawer):
+			wanted.add(shifts._cash_mode(modes))
+	return [m for m in modes if m in wanted] or modes
+
+
 def public(shift, kind):
 	"""The sources as the floor's dialogs show them."""
 	return [{"key": s.key, "label": s.label, "drawer": int(s.drawer)} for s in sources(shift, kind)]

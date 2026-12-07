@@ -1292,130 +1292,243 @@ class RestoFloor {
 
 	// ------------------------------------------------------------------ customer
 
-	// Phone first: what is typed in the phone or the name finds customers; one is picked with a click
-	// (its phone, and on a delivery its address, fill in). Editing the phone or the name after picking
-	// lets the customer go. The cashier can save a new customer once a phone is typed.
+	// The customer block (D-317): one search box (a name or a phone), each customer found with a
+	// «Choose» button, «Add a New Customer» always at hand (saved and chosen at once), and one line
+	// saying where the data goes. With nobody chosen, what was typed is settled on save
+	// (customer_values): a phone links its customer or opens the new customer form, a name alone is
+	// asked about once, and the walk-in customer is used only when nothing was typed.
 	customer_fields(o, with_address) {
 		return [
-			{ fieldname: "phone", fieldtype: "Data", label: __("Phone"), default: o.phone || "" },
-			{ fieldname: "customer_name", fieldtype: "Data", label: __("Customer Name"), default: o.customer_name || "" },
-			{ fieldname: "matches", fieldtype: "HTML" },
+			{ fieldname: "customer_box", fieldtype: "HTML" },
 			{ fieldname: "address", fieldtype: "Small Text", label: __("Address"), default: o.address || "", hidden: with_address ? 0 : 1 },
-			{ fieldname: "new_customer", fieldtype: "Check", label: __("Save as a new customer"), default: 0, hidden: 1 },
 		];
 	}
 
-	bind_customer(d, o, tick_new) {
-		const cashier = !!(this.floor && this.floor.roles.cashier);
-		const $m = d.fields_dict.matches.$wrapper;
-		const st = { picked: o.customer ? { name: o.customer, customer_name: o.customer_name, mobile_no: o.phone } : null, filled: {}, seq: 0 };
+	bind_customer(d, o, start_adding) {
+		const $b = d.fields_dict.customer_box.$wrapper;
+		const st = {
+			picked: o.customer ? { name: o.customer, customer_name: o.customer_name, mobile_no: o.phone } : null,
+			// A name typed on the order before, never saved as a customer: kept as it is unless changed.
+			kept: !o.customer && (o.customer_name || o.phone) ? { customer_name: o.customer_name || "", phone: o.phone || "" } : null,
+			found: [],
+			searched: false,
+			adding: false,
+			seq: 0,
+		};
 		d.resto_customer = st;
-		let found = [];
-		const digits = (v) => (v || "").replace(/[^0-9٠-٩۰-۹]/g, "");
-		const show = () => {
+		$b.html(`
+			<div class="rf-cbox">
+				<label class="control-label">${__("Customer")}</label>
+				<div class="rf-cpick"></div>
+				<div class="rf-cfind">
+					<div class="rf-csearch">${ICON.search}<input class="form-control" data-c="q" autocomplete="off"
+						placeholder="${__("Search for a customer by name or phone")}"></div>
+					<div class="rf-cfound"></div>
+				</div>
+				<div class="rf-cnew" style="display:none">
+					<div class="rf-cnew-title">${__("New Customer")}</div>
+					<input class="form-control" data-c="name" placeholder="${__("Customer Name")}">
+					<input class="form-control" data-c="phone" dir="ltr" inputmode="tel" placeholder="${__("Phone")}">
+					<div class="rf-cnew-acts">
+						<button class="btn btn-sm btn-primary" data-c="save">${__("Save and Choose")}</button>
+						<button class="btn btn-sm btn-default" data-c="cancel">${__("Cancel")}</button>
+					</div>
+				</div>
+				<button class="btn btn-sm btn-default rf-caddbtn" data-c="add">+ ${__("Add a New Customer")}</button>
+				<div class="rf-cwhere"></div>
+			</div>`);
+		const $q = $b.find("[data-c=q]");
+		const digits = (v) => (v || "").replace(/[٠-٩]/g, (c) => String(c.charCodeAt(0) - 0x660)).replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 0x6f0)).replace(/[^0-9]/g, "");
+		const looks_phone = (v) => /^[\s0-9٠-٩۰-۹+()-]+$/.test(v || "") && digits(v).length >= 3;
+		st.looks_phone = looks_phone;
+		st.digits = digits;
+		const draw = () => {
 			const p = st.picked;
-			// A new customer is offered to the cashier once a phone is typed and no one is picked.
-			const offer = cashier && !p && digits(d.get_value("phone")).length >= 7;
-			d.set_df_property("new_customer", "hidden", offer ? 0 : 1);
-			if (offer && tick_new && !st.offered) {
-				st.offered = true;
-				d.set_value("new_customer", 1);
-			}
-			if (p) {
-				$m.html(`<div class="rf-cust-picked">✓ ${esc(p.customer_name || p.name)} ${esc(p.mobile_no || "")}
-					<button class="btn btn-xs btn-default" data-unpick>${__("Change Customer")}</button></div>`);
-				$m.find("[data-unpick]").on("click", () => unpick(true));
-				return;
-			}
-			$m.html(
-				found
-					.map(
-						(c, i) => `<button class="btn btn-default btn-sm rf-cust" data-i="${i}">
-							<b>${esc(c.customer_name)}</b> ${esc(c.mobile_no || "")}
-							${c.resto_address ? `<span class="text-muted">· ${esc(c.resto_address)}</span>` : ""}</button>`
-					)
-					.join("")
+			$b.find(".rf-cpick").toggle(!!p).html(
+				p
+					? `<span class="rf-cok">✓</span><b>${esc(p.customer_name || p.name)}</b>${p.mobile_no ? `<span class="rf-muted"> · <bdi dir="ltr">${esc(p.mobile_no)}</bdi></span>` : ""}
+						<span class="rf-spacer"></span><button class="btn btn-xs btn-default" data-c="change">${__("Change", null, "Resto")}</button>`
+					: ""
 			);
-			$m.find("[data-i]").on("click", (e) => pick(found[+$(e.currentTarget).attr("data-i")]));
+			$b.find(".rf-cfind").toggle(!p && !st.adding);
+			$b.find(".rf-cnew").toggle(!p && st.adding);
+			$b.find(".rf-caddbtn").toggle(!p && !st.adding);
+			$b.find(".rf-cfound").html(
+				st.found
+					.map(
+						(c, i) => `<div class="rf-crow"><div class="rf-cinfo"><b>${esc(c.customer_name)}</b>${c.mobile_no ? ` <bdi dir="ltr" class="rf-muted">${esc(c.mobile_no)}</bdi>` : ""}
+							${c.resto_address ? `<div class="rf-muted small">${esc(c.resto_address)}</div>` : ""}</div>
+							<button class="btn btn-xs btn-primary" data-pick="${i}">${__("Choose", null, "Resto Customer")}</button></div>`
+					)
+					.join("") + (st.searched && !st.found.length ? `<div class="rf-muted small">${__("No customer found: add them as a new customer")}</div>` : "")
+			);
+			let where;
+			if (p) where = __("The customer is kept in the customer list and shows on the bill");
+			else if (st.adding) where = __("The customer is kept in the customer list and chosen for this order");
+			else if (($q.val() || "").trim()) where = __("Choose a customer from the list, or add a new one");
+			else if (st.kept && st.kept.customer_name)
+				where = `${__("The name is on this order only: {0}", [`<b>${esc(st.kept.customer_name)}</b>`])}
+					<button class="btn btn-xs btn-default" data-c="register">${__("Register as a Customer")}</button>
+					<button class="btn btn-xs btn-default" data-c="forget">${__("Clear")}</button>`;
+			else where = __("No customer: the bill goes to the walk-in customer");
+			$b.find(".rf-cwhere").html(where);
 		};
 		const pick = async (c) => {
 			st.picked = c;
-			st.filled = {};
-			found = [];
-			const fill = async (field, value) => {
-				if (!value) return;
-				st.filled[field] = value;
-				await d.set_value(field, value);
-			};
-			await fill("customer_name", c.customer_name);
-			await fill("phone", c.mobile_no);
-			if (!d.fields_dict.address.df.hidden && !d.get_value("address")) await fill("address", c.resto_address);
-			await d.set_value("new_customer", 0);
-			show();
+			st.kept = null;
+			st.adding = false;
+			st.found = [];
+			st.searched = false;
+			$q.val("");
+			if (!d.fields_dict.address.df.hidden && !d.get_value("address") && c.resto_address) await d.set_value("address", c.resto_address);
+			draw();
 		};
-		// clear: what the picked customer filled in goes too (the button), or only the link (typing).
-		const unpick = async (clear) => {
-			st.picked = null;
-			if (clear) {
-				for (const [field, value] of Object.entries(st.filled)) {
-					if (d.get_value(field) === value) await d.set_value(field, "");
-				}
+		st.pick = pick;
+		const open_new = (name, phone) => {
+			st.adding = true;
+			$b.find("[data-c=name]").val(name || "");
+			$b.find("[data-c=phone]").val(phone || "");
+			draw();
+			setTimeout(() => $b.find(name ? "[data-c=phone]" : "[data-c=name]").trigger("focus"), 50);
+		};
+		st.open_new = open_new;
+		// Saved now, then chosen. A phone that is already a customer's chooses that customer.
+		const save_new = async () => {
+			const name = ($b.find("[data-c=name]").val() || "").trim();
+			const phone = ($b.find("[data-c=phone]").val() || "").trim();
+			if (!name) {
+				frappe.show_alert({ message: __("Enter the customer's name"), indicator: "orange" });
+				$b.find("[data-c=name]").trigger("focus");
+				return null;
 			}
-			st.filled = {};
-			show();
+			const row = await call("add_customer", { customer_name: name, phone, address: d.get_value("address") || "" }, true);
+			if (!row) return null;
+			if (row.existing) frappe.show_alert({ message: __("Phone {0} is customer {1}'s: they are chosen", [esc(phone), esc(row.customer_name)]), indicator: "blue" });
+			await pick(row);
+			return row;
 		};
+		st.save_new = save_new;
 		let t;
-		const search = (txt) => {
+		const search = () => {
 			clearTimeout(t);
 			const seq = ++st.seq;
-			txt = (txt || "").trim();
-			if (st.picked || txt.length < 2) {
-				found = [];
-				return show();
+			const txt = ($q.val() || "").trim();
+			if (txt.length < 2) {
+				st.found = [];
+				st.searched = false;
+				return draw();
 			}
 			t = setTimeout(async () => {
 				const rows = (await call("search_customers", { txt })) || [];
 				if (seq !== st.seq) return; // an older answer, after a newer search
-				found = rows;
-				show();
+				st.found = rows;
+				st.searched = true;
+				draw();
 			}, 300);
 		};
-		["phone", "customer_name"].forEach((f) =>
-			d.fields_dict[f].$input.on("input", (e) => {
-				const v = $(e.currentTarget).val();
-				const p = st.picked;
-				if (p && v !== (f === "phone" ? p.mobile_no : p.customer_name)) unpick(false);
-				search(v);
-			})
-		);
-		show();
+		$q.on("input", search);
+		$b.on("click", "[data-pick]", (e) => pick(st.found[+$(e.currentTarget).attr("data-pick")]));
+		$b.on("click", "[data-c]", (e) => {
+			const c = $(e.currentTarget).attr("data-c");
+			if (c === "change") {
+				st.picked = null;
+				draw();
+				$q.trigger("focus");
+			} else if (c === "add") {
+				// What was typed in the search goes where it belongs.
+				const typed = ($q.val() || "").trim();
+				open_new(looks_phone(typed) ? "" : typed, looks_phone(typed) ? typed : "");
+			} else if (c === "register") open_new(st.kept.customer_name, st.kept.phone);
+			else if (c === "forget") {
+				st.kept = null;
+				draw();
+			} else if (c === "cancel") {
+				st.adding = false;
+				draw();
+			} else if (c === "save") save_new();
+		});
+		$b.on("keydown", "[data-c=name], [data-c=phone]", (e) => {
+			if (e.key === "Enter") {
+				e.preventDefault();
+				e.stopPropagation();
+				save_new();
+			}
+		});
+		draw();
+		if (start_adding) open_new("", "");
 	}
 
-	customer_values(d, v) {
-		// The picked customer, or none; a new one needs a name and a phone (a name alone stays on the order).
+	// What the dialog saves, or null when it must stay open (a new customer still to finish, a choice
+	// still to make). Nothing is ever sent to the walk-in customer while something was typed.
+	async customer_values(d, v) {
+		const st = d.resto_customer;
 		const out = { ...v };
-		delete out.matches;
-		out.customer = d.resto_customer.picked ? d.resto_customer.picked.name : "";
-		out.new_customer = !out.customer && out.new_customer && (out.customer_name || "").trim() && (out.phone || "").trim() ? 1 : 0;
-		return out;
+		delete out.customer_box;
+		const none = { customer: "", customer_name: "", phone: "", new_customer: 0 };
+		if (st.adding && !(await st.save_new())) return null;
+		if (st.picked) return { ...out, ...none, customer: st.picked.name, customer_name: st.picked.customer_name || "", phone: st.picked.mobile_no || "" };
+		const typed = (d.fields_dict.customer_box.$wrapper.find("[data-c=q]").val() || "").trim();
+		if (typed && st.looks_phone(typed)) {
+			const hit = st.found.find((c) => st.digits(c.mobile_no) === st.digits(typed));
+			if (hit) {
+				await st.pick(hit);
+				return { ...out, ...none, customer: hit.name, customer_name: hit.customer_name || "", phone: hit.mobile_no || "" };
+			}
+			st.open_new("", typed);
+			frappe.show_alert({ message: __("A new phone: enter the customer's name, then Save and Choose"), indicator: "blue" });
+			return null;
+		}
+		if (typed) {
+			const choice = await this.ask_name_only(typed);
+			if (!choice) return null;
+			return { ...out, ...none, customer_name: typed, new_customer: choice === "save" ? 1 : 0 };
+		}
+		if (st.kept) return { ...out, ...none, customer_name: st.kept.customer_name, phone: st.kept.phone };
+		return { ...out, ...none };
+	}
+
+	// A name typed with no phone: kept as a customer, or on this order only. Resolves null if closed.
+	ask_name_only(name) {
+		return new Promise((resolve) => {
+			let answer = null;
+			const q = new frappe.ui.Dialog({
+				title: __("Save the Customer?"),
+				fields: [{ fieldname: "msg", fieldtype: "HTML", options: `<p>${__("Save {0} as a new customer without a phone?", [`<b>${esc(name)}</b>`])}</p>
+					<p class="text-muted">${__("A customer is kept in the customer list and can be chosen next time; a name on the order only shows on this order and its bill.")}</p>` }],
+				primary_action_label: __("Save as a Customer"),
+				primary_action: () => {
+					answer = "save";
+					q.hide();
+				},
+				secondary_action_label: __("On This Order Only"),
+				secondary_action: () => {
+					answer = "order";
+					q.hide();
+				},
+			});
+			q.onhide = () => resolve(answer);
+			q.show();
+		});
 	}
 
 	new_order(order_type) {
 		if (!this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
 		const d = new frappe.ui.Dialog({
-			title: __("New {0} Order", [__(order_type, null, "Resto")]),
+			title: `${__("New {0} Order", [__(order_type, null, "Resto")])} · ${__("Customer Details")}`,
 			fields: this.customer_fields({}, order_type === "Delivery"),
 			primary_action_label: __("Start", null, "Resto"),
 			primary_action: async (v) => {
+				const values = await this.customer_values(d, v);
+				if (!values) return;
 				// Hidden once it worked: what was typed stays if the server refuses.
-				const name = await call("create_order", { order_type, ...this.customer_values(d, v) }, true);
+				const name = await call("create_order", { order_type, ...values }, true);
 				d.hide();
 				this.load_order(name);
 			},
 		});
 		d.show();
-		this.bind_customer(d, {}, true);
-		d.fields_dict.phone.$input.focus();
+		this.bind_customer(d, {}, false);
+		setTimeout(() => d.fields_dict.customer_box.$wrapper.find("[data-c=q]").trigger("focus"), 300);
 	}
 
 	// A staff meal (D-231): made like an order, then sent to the kitchen and taken from stock at cost
@@ -2871,7 +2984,7 @@ class RestoFloor {
 		const staff = this.floor.roles.cashier || this.floor.roles.manager;
 		this.$order.find(".rf-custchip").html(`
 			<span class="rf-av b">${ICON.user}</span>
-			<div class="rf-custtxt"><b>${esc(o.customer_name || __("Walk-in", null, "Resto"))}</b><small>${o.phone ? `<bdi dir="ltr">${esc(o.phone)}</bdi>` : __("Customer")}</small></div>
+			<div class="rf-custtxt"><b>${esc(o.customer_name || __("Walk-in", null, "Resto"))}</b><small>${o.phone ? `<bdi dir="ltr">${esc(o.phone)}</bdi>` : __("Customer")}${!o.customer && o.customer_name ? ` · ${__("Not Registered")}` : ""}</small></div>
 			<button class="rf-ib rf-flat" data-cust="find" title="${__("Change Customer")}" aria-label="${__("Change Customer")}">${ICON.search}</button>
 			${staff ? `<button class="rf-ib rf-flat g" data-cust="new" title="${__("New Customer")}" aria-label="${__("New Customer")}">${ICON.plus}</button>` : ""}`);
 	}
@@ -4023,27 +4136,65 @@ class RestoFloor {
 
 	edit_info(new_customer, focus) {
 		const o = this.order;
-		// A new customer: nothing of the order's current customer is picked or filled in.
+		const dine_in = o.order_type === "Dine In";
+		// A new customer: nothing of the order's current customer is chosen or filled in.
 		const c = new_customer ? { ...o, customer: null, customer_name: "", phone: "" } : o;
 		const d = new frappe.ui.Dialog({
-			title: new_customer ? __("New Customer") : __("Guests and Customer"),
+			title: new_customer ? __("New Customer") : dine_in ? __("Guests and Customer") : __("Customer Details"),
 			fields: [
-				{ fieldname: "guests", fieldtype: "Int", label: __("Guests"), default: o.guests },
+				{
+					fieldname: "guests",
+					fieldtype: "Int",
+					label: __("Guests"),
+					default: o.guests,
+					// Takeaway and delivery have no table: the count stays as it is, unseen.
+					hidden: dine_in ? 0 : 1,
+					description: __("People at the table: used for the spend per guest and the table analysis"),
+				},
 				...this.customer_fields(c, o.order_type === "Delivery"),
 				{ fieldname: "notes", fieldtype: "Small Text", label: __("Notes"), default: o.notes },
 			],
 			primary_action_label: __("Save"),
 			primary_action: async (v) => {
-				// No customer picked clears the link (a name typed alone stays on the order).
-				await call("update_order_info", { order: o.name, ...this.customer_values(d, v) }, true);
+				const values = await this.customer_values(d, v);
+				if (!values) return;
+				await call("update_order_info", { order: o.name, ...values }, true);
 				d.hide();
 				this.load_order(o.name);
 			},
 		});
 		d.show();
 		this.bind_customer(d, c, !!new_customer);
-		const first = focus === "notes" ? "notes" : new_customer ? "phone" : null;
-		if (first) setTimeout(() => d.fields_dict[first].$input && d.fields_dict[first].$input.trigger("focus"), 300);
+		if (focus === "notes") setTimeout(() => d.fields_dict.notes.$input && d.fields_dict.notes.$input.trigger("focus"), 300);
+	}
+
+	// «Register as a Customer» from the payment (D-317): the name typed on the order becomes a customer,
+	// linked to it, and the payment opens again with the bill theirs. «Keep as Walk-in» changes nothing.
+	register_customer(lines) {
+		const o = this.order;
+		const d = new frappe.ui.Dialog({
+			title: __("Register as a Customer"),
+			fields: [
+				{ fieldname: "customer_name", fieldtype: "Data", label: __("Customer Name"), default: o.customer_name || "", reqd: 1 },
+				{ fieldname: "phone", fieldtype: "Data", label: __("Phone"), default: o.phone || "" },
+				{ fieldname: "address", fieldtype: "Small Text", label: __("Address"), default: o.address || "", hidden: o.order_type === "Delivery" ? 0 : 1 },
+				{ fieldname: "note", fieldtype: "HTML", options: `<p class="text-muted">${__("Kept in the customer list: the bill is theirs, a rest may stay on their account, and they can be chosen next time.")}</p>` },
+			],
+			primary_action_label: __("Register", null, "Resto Customer"),
+			primary_action: async (v) => {
+				const row = await call("register_order_customer", { order: o.name, ...v }, true);
+				d.hide();
+				frappe.show_alert({ message: row.existing ? __("Phone {0} is customer {1}'s: they are chosen", [esc(v.phone), esc(row.customer_name)]) : __("Customer {0} registered", [esc(row.customer_name)]), indicator: "green" });
+				await this.load_order(o.name);
+				this.pay(lines);
+			},
+			secondary_action_label: __("Keep as Walk-in"),
+			secondary_action: () => {
+				d.hide();
+				this.pay(lines);
+			},
+		});
+		d.show();
 	}
 
 	free_tables() {
@@ -4184,8 +4335,16 @@ class RestoFloor {
 			<div class="rf-root rf-pay">
 				<section class="rf-pbill">
 					<div class="rf-muted">${where} · ${esc(o.name)}</div>
-					<div class="rf-pcust"><b>${esc(bill.on_account_customer_name || o.customer_name || __("Walk-in", null, "Resto"))}</b><span class="rf-spacer"></span>
-						<button class="rf-btn rf-sm" data-p="customer">${__("Change Customer")}</button></div>
+					${
+						bill.registered_customer
+							? `<div class="rf-pcust"><div class="rf-pcwho"><b>${esc(bill.on_account_customer_name || o.customer_name || bill.registered_customer)}</b>
+								<small><span class="rf-cbadge g">${__("Registered Customer")}</span>${bill.customer_phone ? ` <bdi dir="ltr">${esc(bill.customer_phone)}</bdi>` : ""}</small></div>
+								<span class="rf-spacer"></span><button class="rf-btn rf-sm" data-p="customer">${__("Change Customer")}</button></div>`
+							: `<div class="rf-pcust"><div class="rf-pcwho"><b>${__("Walk-in Customer")}</b>
+								<small>${o.customer_name ? `${__("Name on the order: {0}", [esc(o.customer_name)])} ` : ""}<span class="rf-cbadge">${__("Not Registered")}</span></small></div>
+								<span class="rf-spacer"></span><button class="rf-btn rf-sm rf-btn-p" data-p="register">${__("Register as a Customer")}</button>
+								<button class="rf-btn rf-sm" data-p="customer">${__("Change Customer")}</button></div>`
+					}
 					<div class="rf-plines">${items}
 						<span class="rf-spacer"></span>
 						<div class="rf-totals rf-ptot">
@@ -4261,10 +4420,14 @@ class RestoFloor {
 			let note = "";
 			if (unsure) note = __("The answer did not arrive. Press Complete Payment again to check: the bill is not taken twice.");
 			else if (over) note = __("Card and bank payments cannot be more than the bill; only cash can give change");
-			else if (rest > EPS && !bill.on_account_customer && bill.allow_partial_payment) {
-				note = __("To leave the rest owed, choose the customer in Guests and Customer first (not the walk-in customer).");
+			let action = "";
+			if (unsure || over) note = esc(note);
+			else if (rest > EPS && !bill.on_account_customer && bill.allow_partial_payment && !bill.registered_customer) {
+				// The way out right here, not in another dialog (D-317).
+				note = esc(__("A rest cannot stay on the walk-in customer: register them as a customer first"));
+				action = ` <button class="rf-btn rf-sm rf-btn-p" data-p="register">${__("Register as a Customer")}</button>`;
 			}
-			$w.find(".rf-pnote").text(note).toggleClass("rf-warn", unsure || over);
+			$w.find(".rf-pnote").html(note + action).toggleClass("rf-warn", unsure || over || !!action);
 			const done = $w.find(".rf-pdone");
 			// Saving: the button says so at once (a payment takes a moment on a small server).
 			done.toggleClass("rf-busy", !!this._settling);
@@ -4278,7 +4441,7 @@ class RestoFloor {
 			done.prop("disabled", !!this._settling || over || (rest > EPS && !(on_account && $acc.is(":visible"))));
 			$w.find(".rf-pfree").prop("disabled", done.prop("disabled") || rest > EPS);
 			$w.find("[data-p=exact]").toggle(cash >= 0).prop("disabled", busy());
-			$w.find(".rf-k, .rf-qa, .rf-mth, .rf-onacc input, [data-p=customer], [data-p=split]").prop("disabled", busy());
+			$w.find(".rf-k, .rf-qa, .rf-mth, .rf-onacc input, [data-p=customer], [data-p=register], [data-p=split]").prop("disabled", busy());
 		};
 		const set_amount = (v) => {
 			let a = Math.max(num(v), 0);
@@ -4386,13 +4549,14 @@ class RestoFloor {
 			d.hide();
 			if (p === "split") return this.split();
 			if (p === "customer") return this.edit_info();
+			if (p === "register") return this.register_customer(lines);
 		});
 		// The keyboard: digits (Arabic ones too) and the point type, Backspace deletes. Enter adds what
 		// is typed to the highlighted method; with nothing typed it pays when the bill is covered (or
 		// the rest goes on account), pays the exact amount in cash when cash is highlighted and nothing
 		// is added yet, and otherwise puts what is left on the highlighted method (Enter again pays).
 		d.$wrapper.on("keydown", (e) => {
-			if ($(e.target).is("input[type=checkbox], [data-p=customer], [data-p=split]")) return;
+			if ($(e.target).is("input[type=checkbox], [data-p=customer], [data-p=register], [data-p=split]")) return;
 			const k = String(e.key || "")
 				.replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x660))
 				.replace(/[\u06f0-\u06f9]/g, (c) => String(c.charCodeAt(0) - 0x6f0));
@@ -4465,8 +4629,26 @@ class RestoFloor {
 
 	static css() {
 		return `
-		.rf-cust { display:block; width:100%; text-align:start; margin-bottom:4px; white-space:normal; }
-		.rf-cust-picked { font-weight:600; color:var(--green-700, #2f855a); margin-bottom:6px; }
+		.rf-cbox { display:flex; flex-direction:column; gap:8px; margin-bottom:12px; }
+		.rf-cbox .control-label { margin:0; }
+		.rf-csearch { position:relative; }
+		.rf-csearch svg { position:absolute; inset-inline-start:10px; top:50%; transform:translateY(-50%); width:16px; height:16px; color:var(--text-muted); pointer-events:none; }
+		.rf-csearch input { padding-inline-start:34px; }
+		.rf-cfound { display:flex; flex-direction:column; gap:4px; }
+		.rf-cfound:empty { display:none; }
+		.rf-crow { display:flex; align-items:center; gap:8px; padding:6px 10px; border:1px solid var(--border-color); border-radius:8px; }
+		.rf-cinfo { flex:1; min-width:0; }
+		.rf-cpick { display:flex; align-items:center; gap:6px; padding:8px 10px; border-radius:8px; background:var(--green-50, #f0fff4); border:1px solid var(--green-200, #c6f6d5); }
+		.rf-cok { color:var(--green-700, #2f855a); font-weight:700; }
+		.rf-cnew { display:flex; flex-direction:column; gap:6px; padding:10px; border:1px dashed var(--border-color); border-radius:8px; }
+		.rf-cnew-title { font-weight:600; }
+		.rf-cnew-acts { display:flex; gap:6px; }
+		.rf-caddbtn { align-self:flex-start; }
+		.rf-cwhere { font-size:12px; color:var(--text-muted); display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+		.rf-pcwho { display:flex; flex-direction:column; min-width:0; }
+		.rf-pcwho small { color:var(--text-muted); }
+		.rf-cbadge { display:inline-block; padding:0 6px; border-radius:6px; font-size:11px; background:var(--gray-100, #f3f3f3); color:var(--text-muted); }
+		.rf-cbadge.g { background:var(--green-50, #f0fff4); color:var(--green-700, #2f855a); }
 		.rf-metrics { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:8px; margin-bottom:10px; }
 		.rf-metric { border:1px solid var(--border-color); border-radius:8px; padding:6px 10px; }
 		.rf-xparts summary { cursor:pointer; }

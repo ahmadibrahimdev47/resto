@@ -11,7 +11,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import packaging, sides
+from resto.resto import packaging, sides, sources
 from resto.resto.doctype.resto_order.resto_order import discounted
 from resto.resto.utils import CASHIER, get_settings, has_role, publish, require_role
 
@@ -353,6 +353,12 @@ def on_account_customer(order):
 	return order.customer
 
 
+def registered_customer(order):
+	"""The order's customer when it is one of the customer list, not the POS Profile's walk-in one."""
+	walk_in = frappe.get_cached_value("POS Profile", order.pos_profile, "customer")
+	return order.customer if order.customer and order.customer != walk_in else None
+
+
 def on_account_needs_approval(order):
 	"""A cashier leaves a bill on the account of a customer the manager gave no credit limit only with
 	a manager's PIN (D-204): otherwise cash taken could be booked as owed and the drawer still balance."""
@@ -428,14 +434,19 @@ def bill_preview(order, lines=None):
 		"currency": si.currency,
 		"allow_partial_payment": cint(frappe.get_cached_value("POS Profile", order.pos_profile, "allow_partial_payment")),
 		"on_account_customer": on_account_customer(order),
+		# A customer of the customer list (not the walk-in one): the card says which (D-317).
+		"registered_customer": registered_customer(order),
+		"customer_phone": order.phone,
 		"on_account_needs_approval": on_account_needs_approval(order) if on_account_customer(order) else False,
 		# The debtor's own name, as the receipt prints it (the order's typed name may differ).
 		"on_account_customer_name": frappe.db.get_value("Customer", on_account_customer(order), "customer_name")
 		if on_account_customer(order)
 		else None,
+		# Only the methods of the payment sources, when Resto Settings lists them (D-316).
 		"payment_modes": [
 			{"mode_of_payment": p.mode_of_payment, "type": p.type, "default": cint(p.default)}
 			for p in si.payments
+			if p.mode_of_payment in sources.bill_modes([q.mode_of_payment for q in si.payments])
 		],
 	}
 
@@ -525,6 +536,10 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 	if cint(on_account):
 		# After the bill is known to be the one shown: the amount left owed is the one approved.
 		check_on_account(order, approver, pin, max(payable - _sent_total(payments), 0))
+	allowed = sources.bill_modes([p.mode_of_payment for p in si.payments])
+	refused = [m for m, amount in _by_mode(payments).items() if amount and m not in allowed]
+	if refused:
+		frappe.throw(_("{0} is not a payment source here (Resto Settings)").format(frappe.bold(refused[0])))
 	_set_payments(si, payments, on_account)
 	si.resto_shift = shift
 	si.flags.resto_shift_set = True
