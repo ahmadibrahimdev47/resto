@@ -218,9 +218,10 @@ def _suggestion(row, station, menu, out):
 
 
 def prep_suggestions(station=None):
-	"""For the kitchen screen (D-327): each prepared ingredient that ran out, with the dishes on the
-	menu that use it (those the station makes, on a screen of one station) and are not marked yet.
-	A suggestion only: nothing is marked until someone presses «نفد اليوم». «ليس الآن» hides it
+	"""For the kitchen screen (D-327), the floor and «محتاج انتباهك» (D-328): each prepared
+	ingredient that ran out, with the dishes on the menu that use it (those the station makes, on a
+	kitchen screen of one station) and are not marked yet. A suggestion only: nothing is marked
+	until someone presses «نفد اليوم». Either button, pressed on any screen, ends it on all of them
 	until the ingredient is stocked again and runs out again."""
 	if not suggest_on():
 		return []
@@ -242,16 +243,23 @@ def _ran_out_row(prep_item):
 def suggestion_mark(prep_item, station=None):
 	"""«نفد اليوم» on a suggestion: every dish it listed is marked, by whoever pressed it."""
 	_check_marking()
-	suggestion = _suggestion(_ran_out_row(prep_item), station, _menu(), out_codes())
+	row = _ran_out_row(prep_item)
+	suggestion = _suggestion(row, station, _menu(), out_codes())
 	for dish in (suggestion or {}).get("dishes") or []:
 		_set(dish["item_code"], 1)
+	# Answered: the suggestion ends on every screen (D-328), as «ليس الآن» does.
+	_answered(prep_item, row)
 	publish("sold_out")
 	return state()
+
+
+def _answered(prep_item, row):
+	frappe.db.set_default(_dismissed_key(prep_item), str(row.stocked_at))
 
 
 @frappe.whitelist(methods=["POST"])
 def suggestion_dismiss(prep_item):
 	"""«ليس الآن»: hidden until the ingredient is stocked again and runs out again."""
 	require_role(KITCHEN, WAITER, CASHIER)
-	frappe.db.set_default(_dismissed_key(prep_item), str(_ran_out_row(prep_item).stocked_at))
+	_answered(prep_item, _ran_out_row(prep_item))
 	publish("sold_out")

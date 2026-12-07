@@ -2288,3 +2288,5 @@
 "{0} is in stock again","{0} متوفر مرة أخرى",""
 "Suggest «Sold Out Today» When a Prepared Ingredient Runs Out","اقتراح «نفد اليوم» عند نفاد صنف من التحضير",""
 "The kitchen screen names the dishes that use it and asks; nothing is marked until someone presses «Sold Out Today».","تعرض شاشة المطبخ الأطباق التي تستخدمه وتسأل، ولا يُعلَّم شيء حتى يضغط أحد «نفد اليوم».",""
+"{0} ran out of prep","{0} نفدت من التحضير",""
+"{0} still on the menu","{0} ما زالت متاحة",""

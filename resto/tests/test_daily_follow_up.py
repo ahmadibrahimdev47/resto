@@ -167,6 +167,10 @@ class TestDailyFollowUp(IntegrationTestCase):
 			self.assertIn(dish_code, [d["item_code"] for d in s["dishes"]])
 			self.assertTrue([x for x in kitchen.kds_data("Grill")["prep_out"] if x["prep_item"] == prep])
 			self.assertFalse(suggested("Bar"))
+			# The same question on the floor and in «محتاج انتباهك» (D-328).
+			self.assertTrue([x for x in floor.get_floor()["prep_out"] if x["prep_item"] == prep])
+			row = next(r for r in today.get_attention(fx.COMPANY)["rows"] if r["kind"] == "prep" and r["prep"]["prep_item"] == prep)
+			self.assertIn(dish_code, [d["item_code"] for d in row["prep"]["dishes"]])
 			# A suggestion only: nothing is marked by itself.
 			self.assertNotIn(dish_code, sold_out.out_codes())
 
@@ -174,9 +178,13 @@ class TestDailyFollowUp(IntegrationTestCase):
 			sold_out.suggestion_mark(prep, "Grill")
 			self.assertIn(dish_code, sold_out.out_codes())
 			self.assertEqual(frappe.db.get_value("Resto Sold Out", {"item_code": dish_code, "active": 1}, "marked_by"), "kitchen@resto.test")
-			self.assertFalse(suggested())  # its dishes are marked
+			# Answered on one screen: gone from all of them, even with the dish put back.
 			frappe.set_user("Administrator")
 			sold_out.set_sold_out(dish_code, 0)
+			self.assertFalse(suggested())
+			self.assertFalse([x for x in floor.get_floor()["prep_out"] if x["prep_item"] == prep])
+			self.assertFalse([r for r in today.get_attention(fx.COMPANY)["rows"] if r["kind"] == "prep" and r["prep"]["prep_item"] == prep])
+			frappe.defaults.clear_default(key)
 			self.assertTrue(suggested())
 
 			# «ليس الآن»: hidden until it is stocked again and runs out again.

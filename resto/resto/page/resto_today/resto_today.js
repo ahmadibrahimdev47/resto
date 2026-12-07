@@ -36,6 +36,8 @@ class RestoToday {
 		// «محتاج انتباهك» (D-326): read again every minute while the board is on screen.
 		setInterval(() => $(page.body).is(":visible") && this.load_attention(), 60000);
 		this.$att.on("click", "[data-att]", (e) => this.open(this.att_links[$(e.currentTarget).data("att")]));
+		// A prepared ingredient that ran out (D-328): the kitchen's question.
+		this.$att.on("click", "[data-prep]", (e) => this.prep_out(this.att_preps[$(e.currentTarget).data("prep")]));
 		this.$att.on("keydown", "[data-att]", (e) => {
 			if (e.key === "Enter" || e.key === " ") {
 				e.preventDefault();
@@ -78,6 +80,7 @@ class RestoToday {
 	render_attention(a) {
 		const esc = frappe.utils.escape_html;
 		this.att_links = {};
+		this.att_preps = {};
 		if (!a) return this.$att.empty();
 		const rows = a.rows || [];
 		const reorder = a.reorder;
@@ -85,6 +88,11 @@ class RestoToday {
 		const count = rows.length + short.length;
 		const list = rows
 			.map((r, i) => {
+				if (r.kind === "prep") {
+					this.att_preps[`p${i}`] = r.prep;
+					return `<div class="rt-att-row" data-prep="p${i}" role="button" tabindex="0">
+						<span><b>${esc(r.title)}</b> · ${esc(r.note)}</span><span class="rt-att-time">${__("Sold Out Today")}?</span></div>`;
+				}
 				this.att_links[`r${i}`] = r.link;
 				const time = RestoToday.duration(r.minutes);
 				return `<div class="rt-att-row" data-att="r${i}" role="link" tabindex="0">
@@ -120,6 +128,37 @@ class RestoToday {
 			${list || (stock ? "" : `<div class="rt-att-none">✓ ${__("Nothing needs your attention now", null, "Resto Today")}</div>`)}
 			${stock}
 		</section>`);
+	}
+
+	prep_out(p) {
+		if (!p) return;
+		const esc = frappe.utils.escape_html;
+		const d = new frappe.ui.Dialog({
+			title: __('"{0}" ran out of prep.', [esc(p.prep_name || p.prep_item)], "Resto Sold Out"),
+			fields: [
+				{
+					fieldname: "html",
+					fieldtype: "HTML",
+					options: `<p>${__("The dishes that use it: {0}. Make them «Sold Out Today»?", [p.dishes.map((x) => esc(x.item_name)).join("، ")], "Resto Sold Out")}</p>`,
+				},
+			],
+			primary_action_label: __("Sold Out Today"),
+			primary_action: () => this.prep_answer(d, "suggestion_mark", p.prep_item),
+			secondary_action_label: __("Not Now", null, "Resto Sold Out"),
+			secondary_action: () => this.prep_answer(d, "suggestion_dismiss", p.prep_item),
+		});
+		d.show();
+	}
+
+	async prep_answer(d, method, prep_item) {
+		d.disable_primary_action();
+		try {
+			await frappe.xcall(`resto.resto.sold_out.${method}`, { prep_item });
+			d.hide();
+			this.load_attention();
+		} finally {
+			d.enable_primary_action();
+		}
 	}
 
 	// The items to reorder in a new Purchase Invoice, not saved (D-326): the supplier, the prices, then save.

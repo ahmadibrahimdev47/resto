@@ -527,6 +527,36 @@ class RestoFloor {
 		return parts.length ? `<div class="rf-print-alert">⚠ ${parts.join(" · ")}</div>` : "";
 	}
 
+	// A prepared ingredient ran out (D-328): the kitchen's question on the floor too, for a kitchen
+	// that works with printers only. Answered on any screen, it goes from all of them.
+	prep_out_banner() {
+		const can = this.floor.sold_out && this.floor.sold_out.can_mark;
+		return (this.floor.prep_out || [])
+			.map(
+				(p) => `<div class="rf-banner" data-prep="${esc(p.prep_item)}"><div>
+					<b>${__('"{0}" ran out of prep.', [esc(p.prep_name || p.prep_item)], "Resto Sold Out")}</b>
+					<span>${__("The dishes that use it: {0}. Make them «Sold Out Today»?", [p.dishes.map((d) => esc(d.item_name)).join("، ")], "Resto Sold Out")}</span></div>
+					<button class="rf-btn" data-prep-act="suggestion_dismiss">${__("Not Now", null, "Resto Sold Out")}</button>
+					${can ? `<button class="rf-btn rf-btn-cancel" data-prep-act="suggestion_mark">${__("Sold Out Today")}</button>` : ""}</div>`
+			)
+			.join("");
+	}
+
+	async prep_out_act($b) {
+		if ($b.prop("disabled")) return;
+		const $row = $b.closest("[data-prep]");
+		$row.find("button").prop("disabled", true);
+		try {
+			const r = await frappe.xcall(`resto.resto.sold_out.${$b.attr("data-prep-act")}`, { prep_item: $row.attr("data-prep") });
+			if (r) this.floor.sold_out = r;
+			this.floor.prep_out = (this.floor.prep_out || []).filter((p) => p.prep_item !== $row.attr("data-prep"));
+			this.render_floor();
+			this.mark_sold_out();
+		} catch (e) {
+			$row.find("button").prop("disabled", false);
+		}
+	}
+
 	prints_here() {
 		// Bills and receipts print from the browser only on the device that prints them (the cashier's),
 		// not on a waiter's tablet. Kept per device; a cashier's device prints by default.
@@ -1109,9 +1139,10 @@ class RestoFloor {
 			})
 		);
 
-		this.put(this.$alerts, this.kitchen_print_alert() + this.no_shift_banner(), () =>
-			this.$alerts.find("[data-shift]").on("click", (e) => this.shift_click($(e.currentTarget).attr("data-shift")))
-		);
+		this.put(this.$alerts, this.kitchen_print_alert() + this.prep_out_banner() + this.no_shift_banner(), () => {
+			this.$alerts.find("[data-shift]").on("click", (e) => this.shift_click($(e.currentTarget).attr("data-shift")));
+			this.$alerts.find("[data-prep-act]").on("click", (e) => this.prep_out_act($(e.currentTarget)));
+		});
 
 		if (this.hall === "__orders") {
 			this.$side.hide();

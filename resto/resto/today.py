@@ -322,7 +322,7 @@ def get_attention(company=None):
 		return None
 	company = company or default_company()
 	now = now_datetime()
-	rows = long_tables(company, now) + late_tickets(now) + unpaid_bills(company, now)
+	rows = long_tables(company, now) + late_tickets(now) + unpaid_bills(company, now) + prep_run_out()
 	return {"rows": rows, "reorder": reorder_items(company) if reorder_in_attention() else None}
 
 
@@ -415,6 +415,23 @@ def unpaid_bills(company, now):
 			"link": {"page": "resto-floor", "order": o.name},
 		}
 		for o in orders
+	]
+
+
+def prep_run_out():
+	"""A prepared ingredient that ran out while dishes that use it are still on the menu (D-328): the
+	row opens the same question as on the kitchen screen."""
+	from resto.resto import sold_out
+
+	return [
+		{
+			"kind": "prep",
+			"title": _("{0} ran out of prep").format(s["prep_name"] or s["prep_item"]),
+			"note": _("{0} still on the menu").format("، ".join(d["item_name"] or d["item_code"] for d in s["dishes"])),
+			"prep": s,
+			"link": None,
+		}
+		for s in sold_out.prep_suggestions()
 	]
 
 

@@ -243,6 +243,8 @@ def get_floor():
 		"discount_limit": discount_limit(),
 		# The dishes sold out today (D-326), shown faded on the menu, and whether this user marks them.
 		"sold_out": sold_out.state(),
+		# A prepared ingredient that ran out, for kitchens that work with printers only (D-328).
+		"prep_out": sold_out.prep_suggestions(),
 		# The screen's header and the order's total (D-214).
 		"brand": (frappe.get_cached_value("Company", settings.company, "company_name") if settings.company else "") or "",
 		"user_name": frappe.utils.get_fullname(),
