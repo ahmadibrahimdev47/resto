@@ -158,11 +158,13 @@ class TestDailyFollowUp(IntegrationTestCase):
 		key = f"resto_prep_out_dismissed:{prep}"
 		frappe.defaults.clear_default(key)
 		bin_name = frappe.db.get_value("Bin", {"item_code": prep, "warehouse": fx.KITCHEN})
+		# Whatever other tests left it at (it may be below zero): set here, put back at the end.
 		held = flt(frappe.db.get_value("Bin", bin_name, "actual_qty"))
 		suggested = lambda station=None: [x for x in sold_out.prep_suggestions(station) if x["prep_item"] == prep]  # noqa: E731
-		self.assertFalse(suggested())  # in stock
-		frappe.db.set_value("Bin", bin_name, "actual_qty", 0)
 		try:
+			frappe.db.set_value("Bin", bin_name, "actual_qty", 5)
+			self.assertFalse(suggested())  # in stock
+			frappe.db.set_value("Bin", bin_name, "actual_qty", 0)
 			s = suggested()[0]
 			self.assertIn(dish_code, [d["item_code"] for d in s["dishes"]])
 			self.assertTrue([x for x in kitchen.kds_data("Grill")["prep_out"] if x["prep_item"] == prep])
@@ -211,6 +213,7 @@ class TestDailyFollowUp(IntegrationTestCase):
 		for ticket in frappe.get_all("Resto Kitchen Ticket", filters={"resto_order": long}, pluck="name"):
 			frappe.db.set_value("Resto Kitchen Ticket", ticket, "sent_at", add_to_date(now, minutes=-15))
 		asked = self.dine_in("T2")
+		floor.send_to_kitchen(asked)  # a bill is asked for once the dishes went to the kitchen
 		floor.request_bill(asked)
 		frappe.db.set_value("Resto Order", asked, "bill_requested_at", add_to_date(now, minutes=-20))
 

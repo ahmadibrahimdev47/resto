@@ -172,8 +172,13 @@ class TestTodayBoard(IntegrationTestCase):
 				bought = _total(report(board["purchases"]["link"])["result"])
 				self.assertAlmostEqual(board["purchases"]["value"], flt(bought["amount"]), 2)
 				self.assertAlmostEqual(board["drawer_purchases"]["value"], flt(bought["drawer_amount"]), 2)
-				stock = report(board["short_items"]["link"])
-				self.assertEqual(board["short_items"]["value"], sum(1 for r in stock["result"] if isinstance(r, dict) and r.get("short")))
+				shorts = lambda link: sum(1 for r in report(link)["result"] if isinstance(r, dict) and r.get("short"))  # noqa: E731
+				if board["short_items"] is None:
+					# Listed in «محتاج انتباهك» instead of a card (D-326): as many as the report its link opens.
+					reorder = today.get_attention(fx.COMPANY)["reorder"]
+					self.assertEqual(len(reorder["rows"]), shorts(reorder["link"]))
+				else:
+					self.assertEqual(board["short_items"]["value"], shorts(board["short_items"]["link"]))
 				food = report(board["food_cost"]["link"])["report_summary"]
 				self.assertAlmostEqual(board["food_cost"]["value"], flt(next(s["value"] for s in food if s["label"] == frappe._("Total Food Cost %"))), 2)
 
