@@ -561,6 +561,8 @@ def kds_data(station=None):
 		"late_minutes": late_minutes(),
 		# The dishes sold out today, and whether this user marks them (D-326).
 		"sold_out": sold_out.state(),
+		# Prepared ingredients that ran out, with the dishes to mark (D-327): a suggestion only.
+		"prep_out": sold_out.prep_suggestions(station or None),
 		"now": now_datetime(),
 	}
 

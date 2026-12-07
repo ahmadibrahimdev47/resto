@@ -28,6 +28,7 @@ DEFAULTS = {
 	"sold_out_cashier": 1,
 	"sold_out_kitchen": 1,
 	"sold_out_waiter": 0,
+	"sold_out_suggest": 1,
 }
 
 
@@ -139,6 +140,56 @@ class TestDailyFollowUp(IntegrationTestCase):
 		self.assertFalse(sold_out.out_codes())
 		self.takeaway()
 		self.assertRaises(frappe.ValidationError, sold_out.set_sold_out, FRIES, 1)
+
+	def test_the_kitchen_picks_from_the_dishes_its_station_makes(self):
+		frappe.set_user("kitchen@resto.test")
+		grill = [i["item_code"] for i in sold_out.get_state("Grill")["menu"]]
+		bar = [i["item_code"] for i in sold_out.get_state("Bar")["menu"]]
+		self.assertIn(FRIES, grill)
+		self.assertNotIn(FRIES, bar)
+		self.assertIn("DRK-COLA", bar)
+		self.assertNotIn("DRK-COLA", grill)
+		everything = [i["item_code"] for i in sold_out.get_state()["menu"]]
+		self.assertTrue({FRIES, "DRK-COLA"} <= set(everything))
+
+	def test_a_prepared_ingredient_that_ran_out_suggests_its_dishes(self):
+		prep, dish_code = "PREP-PATTY", "DISH-BURGER"
+		fx.receive(fx.KITCHEN, [(prep, 1, 10)])
+		key = f"resto_prep_out_dismissed:{prep}"
+		frappe.defaults.clear_default(key)
+		bin_name = frappe.db.get_value("Bin", {"item_code": prep, "warehouse": fx.KITCHEN})
+		held = flt(frappe.db.get_value("Bin", bin_name, "actual_qty"))
+		suggested = lambda station=None: [x for x in sold_out.prep_suggestions(station) if x["prep_item"] == prep]  # noqa: E731
+		self.assertFalse(suggested())  # in stock
+		frappe.db.set_value("Bin", bin_name, "actual_qty", 0)
+		try:
+			s = suggested()[0]
+			self.assertIn(dish_code, [d["item_code"] for d in s["dishes"]])
+			self.assertTrue([x for x in kitchen.kds_data("Grill")["prep_out"] if x["prep_item"] == prep])
+			self.assertFalse(suggested("Bar"))
+			# A suggestion only: nothing is marked by itself.
+			self.assertNotIn(dish_code, sold_out.out_codes())
+
+			frappe.set_user("kitchen@resto.test")
+			sold_out.suggestion_mark(prep, "Grill")
+			self.assertIn(dish_code, sold_out.out_codes())
+			self.assertEqual(frappe.db.get_value("Resto Sold Out", {"item_code": dish_code, "active": 1}, "marked_by"), "kitchen@resto.test")
+			self.assertFalse(suggested())  # its dishes are marked
+			frappe.set_user("Administrator")
+			sold_out.set_sold_out(dish_code, 0)
+			self.assertTrue(suggested())
+
+			# «ليس الآن»: hidden until it is stocked again and runs out again.
+			sold_out.suggestion_dismiss(prep)
+			self.assertFalse(suggested())
+			frappe.db.set_default(key, "2000-01-01 00:00:00")  # stocked since
+			self.assertTrue(suggested())
+
+			setting(sold_out_suggest=0)
+			self.assertFalse(sold_out.prep_suggestions())
+		finally:
+			frappe.db.set_value("Bin", bin_name, "actual_qty", held)
+			frappe.defaults.clear_default(key)
 
 	# ------------------------------------------------------------------ «محتاج انتباهك»
 

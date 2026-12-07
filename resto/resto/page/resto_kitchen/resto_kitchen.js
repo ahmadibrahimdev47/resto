@@ -55,7 +55,11 @@ class RestoKitchen {
 				this.refresh();
 			},
 		});
-		$(this.page.body).html(`<style>${RestoKitchen.css()}</style><div class="rk-alerts"></div><div class="rk-soldout"></div><div class="rk-board"></div>`);
+		$(this.page.body).html(`<style>${RestoKitchen.css()}</style><div class="rk-prepout"></div><div class="rk-alerts"></div><div class="rk-soldout"></div><div class="rk-board"></div>`);
+		this.$prepout = $(this.page.body).find(".rk-prepout");
+		// A prepared ingredient ran out (D-327): mark the dishes that use it, or not now.
+		this.$prepout.on("click", "[data-prep-mark]", (e) => this.prep_out_act($(e.currentTarget), "suggestion_mark"));
+		this.$prepout.on("click", "[data-prep-later]", (e) => this.prep_out_act($(e.currentTarget), "suggestion_dismiss"));
 		this.$alerts = $(this.page.body).find(".rk-alerts");
 		this.$soldout = $(this.page.body).find(".rk-soldout");
 		this.late = 20;
@@ -109,7 +113,9 @@ class RestoKitchen {
 				this.print_alerts = data.print_alerts || {};
 				this.late = data.late_minutes || 20;
 				this.sold_out = data.sold_out || { enabled: 0, items: [] };
+				this.prep_out = data.prep_out || [];
 				this.render_sold_out();
+				this.render_prep_out();
 				this.drop_stations_not_automatic();
 				this.render();
 				// On every refresh: it prints what is new and tells the other screens this one prints.
@@ -561,15 +567,45 @@ class RestoKitchen {
 			)
 			.join("");
 		this.$soldout.html(`<b>${__("Sold Out Today")}</b>${chips || `<span class="rk-out-none">${__("No dish is sold out", null, "Resto Sold Out")}</span>`}
-			${so.can_mark ? `<button class="btn btn-default btn-sm" data-out-add="1">${__("Dish Sold Out", null, "Resto Sold Out")}</button>` : ""}`);
+			${so.can_mark ? `<button class="btn btn-default btn-sm" data-out-add="1">${__("Sold Out Today")}</button>` : ""}`);
+	}
+
+	render_prep_out() {
+		const esc = frappe.utils.escape_html;
+		const can = this.sold_out && this.sold_out.can_mark;
+		this.$prepout.html(
+			(this.prep_out || [])
+				.map(
+					(p) => `<div class="rk-alert orange rk-prep" data-prep="${esc(p.prep_item)}">
+					<div><b>${__('"{0}" ran out of prep.', [esc(p.prep_name || p.prep_item)], "Resto Sold Out")}</b>
+					${__("The dishes that use it: {0}. Make them «Sold Out Today»?", [p.dishes.map((d) => esc(d.item_name)).join("، ")], "Resto Sold Out")}</div>
+					<div class="rk-prep-btns"><button class="btn btn-default btn-sm" data-prep-later="1">${__("Not Now", null, "Resto Sold Out")}</button>
+					${can ? `<button class="btn btn-warning btn-sm" data-prep-mark="1">${__("Sold Out Today")}</button>` : ""}</div></div>`
+				)
+				.join("")
+		);
+	}
+
+	async prep_out_act($b, method) {
+		if ($b.prop("disabled")) return;
+		$b.closest(".rk-prep").find("button").prop("disabled", true);
+		try {
+			const r = await frappe.xcall(`resto.resto.sold_out.${method}`, { prep_item: $b.closest(".rk-prep").attr("data-prep"), ...(method === "suggestion_mark" ? { station: this.station || null } : {}) });
+			if (r) this.sold_out = r;
+			this.prep_out = (this.prep_out || []).filter((p) => p.prep_item !== $b.closest(".rk-prep").attr("data-prep"));
+			this.render_sold_out();
+			this.render_prep_out();
+		} finally {
+			$b.closest(".rk-prep").find("button").prop("disabled", false);
+		}
 	}
 
 	async mark_sold_out() {
-		const data = await frappe.xcall("resto.resto.sold_out.get_state");
+		const data = await frappe.xcall("resto.resto.sold_out.get_state", { station: this.station || null });
 		const out = new Set((data.items || []).map((i) => i.item_code));
 		const options = (data.menu || []).filter((i) => !out.has(i.item_code)).map((i) => ({ value: i.item_code, label: i.item_name }));
 		const d = new frappe.ui.Dialog({
-			title: __("Dish Sold Out", null, "Resto Sold Out"),
+			title: __("Sold Out Today"),
 			fields: [
 				{ fieldname: "item_code", fieldtype: "Autocomplete", label: __("Dish"), options, reqd: 1 },
 				{ fieldname: "help", fieldtype: "HTML", options: `<p class="text-muted">${__("The floor cannot add it until the next business day starts, or until it is put back.", null, "Resto Sold Out")}</p>` },
@@ -600,6 +636,8 @@ class RestoKitchen {
 
 	static css() {
 		return `
+		.rk-prep { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+		.rk-prep-btns { display:flex; gap:6px; }
 		.rk-soldout { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; }
 		.rk-soldout:empty { display:none; }
 		.rk-out { border:1px solid var(--red-300, #feb2b2); background:var(--red-50, #fff5f5); color:var(--red-700, #c53030); border-radius:999px; padding:4px 12px; font-weight:700; text-decoration:line-through; }

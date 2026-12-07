@@ -82,6 +82,7 @@
   "sold_out_cashier",
   "sold_out_kitchen",
   "sold_out_waiter",
+  "sold_out_suggest",
   "service_section",
   "service_charge_percent",
   "service_charge_account",
@@ -635,6 +636,14 @@
    "depends_on": "sold_out_enabled"
   },
   {
+   "fieldname": "sold_out_suggest",
+   "fieldtype": "Check",
+   "label": "Suggest «Sold Out Today» When a Prepared Ingredient Runs Out",
+   "default": "1",
+   "depends_on": "sold_out_enabled",
+   "description": "The kitchen screen names the dishes that use it and asks; nothing is marked until someone presses «Sold Out Today»."
+  },
+  {
    "fieldname": "service_section",
    "fieldtype": "Section Break",
    "label": "Service Charge"
@@ -848,7 +857,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 22:00:00.000000",
+ "modified": "2026-12-07 23:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

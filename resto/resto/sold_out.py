@@ -81,13 +81,21 @@ def state():
 
 
 @frappe.whitelist()
-def get_state():
+def get_state(station=None):
+	"""What is out and the dishes that can be marked; from a kitchen screen showing one station,
+	the dishes that station makes."""
 	require_role(KITCHEN, WAITER, CASHIER)
-	return {**state(), "menu": _menu()}
+	menu = _menu()
+	if station:
+		from resto.resto.routing import get_station
+
+		menu = [i for i in menu if get_station(i["item_code"]) == station]
+	return {**state(), "menu": menu}
 
 
 def _menu():
-	"""The dishes that can be marked: the floor's menu."""
+	"""The dishes that can be marked: the floor's menu (a manual mark on the menu item, never read
+	from its stock)."""
 	from resto.resto.floor import menu_data
 
 	try:
@@ -97,13 +105,23 @@ def _menu():
 	return [{"item_code": i["item_code"], "item_name": i["item_name"], "item_group": i["item_group"]} for i in items]
 
 
-@frappe.whitelist(methods=["POST"])
-def set_sold_out(item_code, out=1):
-	"""Mark a dish sold out for today (out=1) or put it back on the menu (out=0)."""
+def _check_marking():
 	if not enabled():
 		frappe.throw(_("Marking dishes sold out is turned off in Resto Settings"))
 	if not can_mark():
 		frappe.throw(_("You are not allowed to do this."), frappe.PermissionError)
+
+
+@frappe.whitelist(methods=["POST"])
+def set_sold_out(item_code, out=1):
+	"""Mark a dish sold out for today (out=1) or put it back on the menu (out=0)."""
+	_check_marking()
+	_set(item_code, out)
+	publish("sold_out")
+	return state()
+
+
+def _set(item_code, out):
 	if not frappe.db.exists("Item", item_code):
 		frappe.throw(_("Item {0} does not exist").format(frappe.bold(item_code)))
 	day, now = business_date(), now_datetime()
@@ -124,5 +142,116 @@ def set_sold_out(item_code, out=1):
 	else:
 		for name in marked:
 			frappe.db.set_value(DOCTYPE, name, {"active": 0, "cleared_by": frappe.session.user, "cleared_at": now})
+
+
+# --------------------------------------------------------------------------- a prepared ingredient ran out
+
+
+def suggest_on():
+	return enabled() and bool(cint(get_settings().get("sold_out_suggest")))
+
+
+def _dismissed_key(item_code):
+	return f"resto_prep_out_dismissed:{item_code}"
+
+
+def _ran_out():
+	"""The prepared ingredients at or below zero in the kitchen store that had stock once, with
+	when they were last stocked: a run-out is told once per restock."""
+	warehouse = get_settings().kitchen_warehouse
+	if not warehouse:
+		return []
+	from resto.resto.doctype.resto_recipe.resto_recipe import PREPARED
+
+	rows = frappe.db.sql(
+		"""select r.item as item_code, i.item_name, b.actual_qty,
+			(select max(timestamp(sle.posting_date, sle.posting_time)) from `tabStock Ledger Entry` sle
+				where sle.item_code = r.item and sle.warehouse = b.warehouse and sle.actual_qty > 0 and sle.is_cancelled = 0) as stocked_at
+		from `tabResto Recipe` r
+		join `tabItem` i on i.name = r.item
+		join `tabBin` b on b.item_code = r.item and b.warehouse = %(warehouse)s
+		where r.recipe_type = %(prepared)s and r.is_active = 1 and b.actual_qty <= 0""",
+		{"warehouse": warehouse, "prepared": PREPARED},
+		as_dict=True,
+	)
+	once = {r.item_code: r for r in rows if r.stocked_at}
+	return list(once.values())
+
+
+def _dishes_using(prep_item):
+	"""The menu dishes whose recipe uses the prepared ingredient, in its ingredients or its sides,
+	also through a dish used inside another."""
+	from resto.resto.doctype.resto_recipe.resto_recipe import MENU
+
+	uses = {}
+	for r in frappe.db.sql(
+		"""select r.item, ri.item_code from `tabResto Recipe` r
+		join `tabResto Recipe Item` ri on ri.parent = r.name and ri.parenttype = 'Resto Recipe' and ri.parentfield in ('items', 'sides')
+		where r.recipe_type = %s and r.is_active = 1""",
+		MENU,
+		as_dict=True,
+	):
+		uses.setdefault(r.item_code, set()).add(r.item)
+	found, todo = set(), [prep_item]
+	while todo:
+		for dish in uses.get(todo.pop(), ()):
+			if dish not in found:
+				found.add(dish)
+				todo.append(dish)
+	return found
+
+
+def _suggestion(row, station, menu, out):
+	from resto.resto.routing import get_station
+
+	dishes = [i for i in menu if i["item_code"] in _dishes_using(row.item_code) and i["item_code"] not in out]
+	if station:
+		dishes = [i for i in dishes if get_station(i["item_code"]) == station]
+	if not dishes:
+		return None
+	return {
+		"prep_item": row.item_code,
+		"prep_name": row.item_name,
+		"qty": row.actual_qty,
+		"dishes": [{"item_code": i["item_code"], "item_name": i["item_name"]} for i in dishes],
+	}
+
+
+def prep_suggestions(station=None):
+	"""For the kitchen screen (D-327): each prepared ingredient that ran out, with the dishes on the
+	menu that use it (those the station makes, on a screen of one station) and are not marked yet.
+	A suggestion only: nothing is marked until someone presses «نفد اليوم». «ليس الآن» hides it
+	until the ingredient is stocked again and runs out again."""
+	if not suggest_on():
+		return []
+	ran_out = [r for r in _ran_out() if frappe.db.get_default(_dismissed_key(r.item_code)) != str(r.stocked_at)]
+	if not ran_out:
+		return []
+	menu, out = _menu(), out_codes()
+	return [s for s in (_suggestion(r, station, menu, out) for r in ran_out) if s]
+
+
+def _ran_out_row(prep_item):
+	row = next((r for r in _ran_out() if r.item_code == prep_item), None)
+	if not row:
+		frappe.throw(_("{0} is in stock again").format(frappe.bold(prep_item)))
+	return row
+
+
+@frappe.whitelist(methods=["POST"])
+def suggestion_mark(prep_item, station=None):
+	"""«نفد اليوم» on a suggestion: every dish it listed is marked, by whoever pressed it."""
+	_check_marking()
+	suggestion = _suggestion(_ran_out_row(prep_item), station, _menu(), out_codes())
+	for dish in (suggestion or {}).get("dishes") or []:
+		_set(dish["item_code"], 1)
 	publish("sold_out")
 	return state()
+
+
+@frappe.whitelist(methods=["POST"])
+def suggestion_dismiss(prep_item):
+	"""«ليس الآن»: hidden until the ingredient is stocked again and runs out again."""
+	require_role(KITCHEN, WAITER, CASHIER)
+	frappe.db.set_default(_dismissed_key(prep_item), str(_ran_out_row(prep_item).stocked_at))
+	publish("sold_out")
