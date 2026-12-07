@@ -41,6 +41,8 @@ function cell() {
 			on ? classes.add(name) : classes.delete(name);
 			return td;
 		},
+		removeClass: () => td,
+		removeAttr: () => td,
 	};
 	let value = "";
 	let title = "";
@@ -63,7 +65,7 @@ function cell() {
 
 function page(G, col, was) {
 	const p = Object.create(G.prototype);
-	p.columns = [col];
+	p.cols = [{ type: "price", ...col }];
 	p.items = [{ prices: { [col.price_list]: was } }];
 	p.state = () => {};
 	return p;

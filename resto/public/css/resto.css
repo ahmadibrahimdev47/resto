@@ -20,3 +20,52 @@
 	font-size: 20px;
 	line-height: 1;
 }
+
+/* Resto's own design tokens (D-336). Scoped to resto's screens (.rs and the floor's .rf-root), so
+   desk pages keep Frappe's look. Light by default; dark follows the desk theme. */
+.rs, .rf-root {
+	--rs-bg: #eef0f2; --rs-surface: #ffffff; --rs-surface-2: #f6f7f8; --rs-line: #d9dde2; --rs-line-strong: #848d97;
+	--rs-ink: #14181c; --rs-ink-2: #39414a; --rs-muted: #5a636d;
+	--rs-saffron: #f2b11b; --rs-on-saffron: #1c1505; --rs-saffron-soft: #fff3d1; --rs-saffron-ink: #6e4a00;
+	--rs-charcoal: #1e2227; --rs-on-charcoal: #ffffff; --rs-focus: #2458c6;
+	--rs-busy: #2458c6; --rs-busy-soft: #e6edfb; --rs-busy-ink: #1b3f8f;
+	--rs-bill: #7a3db8; --rs-bill-soft: #f1e9fa; --rs-bill-ink: #5a2a8c;
+	--rs-ready: #1e7b4f; --rs-ready-soft: #e2f3ea; --rs-ready-ink: #145536;
+	--rs-held: #b4600b; --rs-held-soft: #fdebd7; --rs-held-ink: #7d3f05;
+	--rs-danger: #c42b2b; --rs-on-danger: #ffffff; --rs-danger-soft: #fbe6e6; --rs-danger-ink: #8e1b1b;
+	--rs-away: #0e7c74; --rs-away-soft: #ddf3f0; --rs-away-ink: #0a5a54;
+	--rs-shadow-1: 0 1px 2px rgba(20, 24, 28, 0.08); --rs-shadow-hover: 0 6px 16px rgba(20, 24, 28, 0.12); --rs-shadow-pop: 0 16px 40px rgba(20, 24, 28, 0.22);
+	--rs-space-1: 4px; --rs-space-2: 8px; --rs-space-3: 12px; --rs-space-4: 16px; --rs-space-5: 24px; --rs-space-6: 32px;
+	--rs-radius-sm: 6px; --rs-radius-md: 10px; --rs-radius-lg: 14px; --rs-radius-pill: 999px;
+	--rs-tap-min: 48px; --rs-tap-key: 64px; --rs-panel-side: 340px;
+	--rs-font: Almarai, Tahoma, "Segoe UI", sans-serif;
+}
+[data-theme="dark"] .rs, [data-theme="dark"] .rf-root {
+	--rs-bg: #0f1215; --rs-surface: #181c20; --rs-surface-2: #1f2429; --rs-line: #2e353c; --rs-line-strong: #6a7580;
+	--rs-ink: #eef1f4; --rs-ink-2: #c9d0d6; --rs-muted: #98a2ac;
+	--rs-saffron-soft: #3a2e10; --rs-saffron-ink: #f6c95a;
+	--rs-charcoal: #eceff2; --rs-on-charcoal: #14181c; --rs-focus: #7aa6ff;
+	--rs-busy: #6a9bff; --rs-busy-soft: #17233d; --rs-busy-ink: #a9c4ff;
+	--rs-bill: #b98cf0; --rs-bill-soft: #2a1c3a; --rs-bill-ink: #d6b8f7;
+	--rs-ready: #4cc48a; --rs-ready-soft: #12291e; --rs-ready-ink: #8ee0b5;
+	--rs-held: #f29b3a; --rs-held-soft: #33220f; --rs-held-ink: #f7c08a;
+	--rs-danger: #f06a6a; --rs-on-danger: #1a0606; --rs-danger-soft: #3a1616; --rs-danger-ink: #f7afaf;
+	--rs-away: #3cc7bb; --rs-away-soft: #0f2b29; --rs-away-ink: #8fe3da;
+	--rs-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.5); --rs-shadow-hover: 0 6px 16px rgba(0, 0, 0, 0.55); --rs-shadow-pop: 0 16px 40px rgba(0, 0, 0, 0.7);
+}
+.rs { font-family: var(--rs-font); color: var(--rs-ink); font-variant-numeric: tabular-nums; }
+.rs :focus-visible, .rf-root :focus-visible { outline: 2px solid var(--rs-focus); outline-offset: 2px; }
+.rs-num { font-variant-numeric: tabular-nums; direction: ltr; unicode-bidi: isolate; }
+/* A state in a word and a colour, the same on every screen. */
+.rs-chip { display: inline-flex; align-items: center; gap: var(--rs-space-1); padding: 2px var(--rs-space-2); border-radius: var(--rs-radius-sm);
+	font-size: 13px; line-height: 18px; font-weight: 700; background: var(--rs-surface-2); color: var(--rs-ink-2); white-space: nowrap; }
+.rs-chip::before { content: ""; width: 8px; height: 8px; border-radius: var(--rs-radius-pill); background: currentColor; opacity: .9; }
+.rs-chip--plain::before { display: none; }
+.rs-chip--busy { background: var(--rs-busy-soft); color: var(--rs-busy-ink); }
+.rs-chip--bill { background: var(--rs-bill-soft); color: var(--rs-bill-ink); }
+.rs-chip--ready { background: var(--rs-ready-soft); color: var(--rs-ready-ink); }
+.rs-chip--held { background: var(--rs-held-soft); color: var(--rs-held-ink); }
+.rs-chip--void { background: var(--rs-danger-soft); color: var(--rs-danger-ink); }
+.rs-chip--away { background: var(--rs-away-soft); color: var(--rs-away-ink); }
+.rs-chip--brand { background: var(--rs-saffron-soft); color: var(--rs-saffron-ink); }
+@media (prefers-reduced-motion: reduce) { .rs *, .rf-root * { transition: none !important; } }

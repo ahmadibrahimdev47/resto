@@ -228,9 +228,10 @@ class RestoPrices {
 		return String(Math.round(flt(v) * f) / f);
 	}
 
-	static same(a, b) {
+	// Equal as shown: prices to 2 places, quantities to 3.
+	static same(a, b, eps = 0.005) {
 		if (a == null || b == null) return a == null && b == null;
-		return Math.abs(a - b) < 0.0005;
+		return Math.abs(a - b) < eps;
 	}
 
 	changed($cell) {
@@ -261,7 +262,7 @@ class RestoPrices {
 			? "The base list needs a price"
 			: "";
 		const bad = !!why;
-		return { now, bad, dirty: !bad && !RestoPrices.same(was, now), why };
+		return { now, bad, dirty: !bad && !RestoPrices.same(was, now, col.type === "price" ? 0.005 : 0.0005), why };
 	}
 
 	dirty_count() {
