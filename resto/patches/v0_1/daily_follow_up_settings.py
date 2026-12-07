@@ -17,5 +17,10 @@ DEFAULTS = {
 
 def execute():
 	for field, value in DEFAULTS.items():
-		if frappe.db.get_value("Singles", {"doctype": "Resto Settings", "field": field}, "value") is None:
+		if not _stored(field):
 			frappe.db.set_single_value("Resto Settings", field, value)
+
+
+def _stored(field):
+	# tabSingles has no creation column: get_value's default order by creation fails on it.
+	return frappe.db.sql("select 1 from `tabSingles` where doctype = 'Resto Settings' and field = %s", field)
