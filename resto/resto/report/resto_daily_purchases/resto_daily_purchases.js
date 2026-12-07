@@ -29,6 +29,7 @@ frappe.query_reports["Resto Daily Purchases"] = {
 			options: [
 				{ value: "Days", label: __("Days", null, "Resto Daily Reports") },
 				{ value: "Suppliers by Day", label: __("Suppliers by Day", null, "Resto Daily Reports") },
+				{ value: "Bills", label: __("Bills", null, "Resto Daily Reports") },
 				{ value: "Items by Day", label: __("Items by Day", null, "Resto Daily Reports") },
 			],
 			default: "Days",

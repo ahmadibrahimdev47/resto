@@ -11,6 +11,7 @@ GROUPS = (
 		(
 			("Resto Daily Sales", "How much did I sell each day, and how was it paid?"),
 			("Resto Orders Register", "Which orders were served, and how was each one paid?"),
+			("Resto Shifts Register", "How did each shift and each cashier do, and was the drawer right?"),
 			("Resto Sales Analysis", "Which dishes, hours and order types bring in the sales?"),
 			("Resto Menu Engineering", "Which dishes sell well and earn well, and which need a rethink?"),
 			("Resto Demand Patterns", "Which dishes sell on which days and at which hours?"),
@@ -19,6 +20,10 @@ GROUPS = (
 			("Resto Kitchen Times", "How long does the kitchen take to get the orders out?"),
 			("Resto Voids and Discounts", "What was voided, discounted or given free, and by whom?"),
 		),
+	),
+	(
+		"Money",
+		(("Resto Main Accounts", "How much is in the safe and the banks, and what do I owe and am owed?"),),
 	),
 	(
 		"Purchases",

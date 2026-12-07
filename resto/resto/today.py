@@ -33,29 +33,93 @@ def default_company():
 	return get_settings().company or frappe.defaults.get_user_default("Company") or frappe.db.get_value("Company", {}, "name")
 
 
+def open_shifts(company):
+	return frappe.get_all(
+		"Resto Shift", filters={"status": "Open", "company": company, "docstatus": ("<", 2)}, fields=["name", "opening_time"], order_by="opening_time"
+	)
+
+
 @frappe.whitelist()
-def get_overview(period="today", company=None):
+def get_overview(period="shift", company=None):
 	# Managers only: the money of the day (System Manager and Resto Manager pass require_role).
 	require_role("Accounts Manager")
-	if period not in PERIODS:
-		period = "today"
+	if period not in PERIODS and period != "shift":
+		period = "shift"
 	company = company or default_company()
-	from_date, to_date = period_dates(period)
+	shifts = open_shifts(company) if period == "shift" else []
+	if period == "shift" and not shifts:
+		# No shift open: the day instead, and the board says so.
+		period, no_open_shift = "today", 1
+	else:
+		no_open_shift = 0
+	if period == "shift":
+		from_date, to_date = getdate(shifts[0].opening_time), getdate(nowdate())
+	else:
+		from_date, to_date = period_dates(period)
 	dates = {"company": company, "from_date": str(from_date), "to_date": str(to_date)}
 	return {
 		"period": period,
+		"no_open_shift": no_open_shift,
+		"open_shifts": len(shifts),
 		"company": company,
 		"from_date": str(from_date),
 		"to_date": str(to_date),
 		"currency": frappe.get_cached_value("Company", company, "default_currency"),
-		**sales(dates),
+		**(shift_sales(dates) if period == "shift" else sales(dates)),
 		**purchases(dates),
 		"expenses": drawer_expenses(dates),
 		"drawer": drawer_cash(company),
 		**floor_now(company),
+		**accounts(company),
+		"stock_value": _optional(stock_value, company),
 		"short_items": _optional(short_items, company),
 		"food_cost": _optional(food_cost, dates),
 	}
+
+
+def shift_sales(dates):
+	"""The open shifts' figures, from the shifts register filtered to them (D-308): what was sold
+	and collected since each opened, by whoever paid it there."""
+	from resto.resto.report.resto_shifts_register import resto_shifts_register as register
+
+	filters = {**dates, "view": "Shifts", "status": "Open"}
+	columns, data = register.execute(dict(filters))[:2]
+	total = _total(data)
+	link = report_link("Resto Shifts Register", filters)
+	modes = [c for c in columns if c["fieldname"].startswith("p_")]
+	return {
+		"net_sales": {"value": flt(total.get("net_sales")), "link": link},
+		"orders": {"value": int(flt(total.get("orders"))), "link": link},
+		"bills": {"value": int(flt(total.get("bills"))), "link": link},
+		"collected": {"value": flt(total.get("collected")), "link": link},
+		"discount": {"value": flt(total.get("discount")), "link": link},
+		"payments": [{"mode": c["label"], "value": flt(total.get(c["fieldname"])), "link": link} for c in modes],
+	}
+
+
+def accounts(company):
+	"""The safe, all cash and bank accounts, and the supplier dues, from the main accounts report (D-309)."""
+	from resto.resto.report.resto_main_accounts import resto_main_accounts as report
+
+	filters = {"company": company, "date": nowdate()}
+	data = report.execute(dict(filters))[1]
+	link = report_link("Resto Main Accounts", filters)
+	safe = get_settings().get("main_safe_account")
+	total = lambda key: sum(d["balance"] for d in data if d["group_key"] == key)  # noqa: E731
+	return {
+		"safe": {"value": next((d["balance"] for d in data if d["account"] == safe), 0), "link": link} if safe else None,
+		"cash_and_bank": {"value": total("cash"), "link": link},
+		"supplier_dues": {"value": total("payable"), "link": link},
+	}
+
+
+def stock_value(company):
+	"""What the stores hold now, at its value (the current stock report's own total)."""
+	from resto.resto.report.resto_current_stock import resto_current_stock as stock
+
+	filters = {"company": company, "from_date": nowdate(), "to_date": nowdate()}
+	data = stock.execute(dict(filters))[1]
+	return {"value": sum(flt(d.get("bal_val")) for d in data), "link": report_link("Resto Current Stock", filters)}
 
 
 def _optional(figure, *args):

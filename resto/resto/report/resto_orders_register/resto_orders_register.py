@@ -19,7 +19,7 @@ from frappe import _
 from frappe.utils import cint, flt
 
 from resto.resto.report.resto_daily_sales.resto_daily_sales import ITEM_DISCOUNT, paid_by_mode, total_row
-from resto.resto.report_utils import NOT_PACKAGING, invoice_condition, prepare_filters, service_account
+from resto.resto.report_utils import NOT_PACKAGING, invoice_condition, prepare_filters, service_account, shift_labels
 
 # The order of a bill, a return's through the bill it returns.
 ORDER_OF = """coalesce(nullif(si.resto_order, ''),
@@ -42,12 +42,14 @@ def bills(filters):
 	cond = ""
 	if filters.get("cashier"):
 		cond += " and si.owner = %(cashier)s"
+	if filters.get("shift"):
+		cond += " and si.resto_shift = %(shift)s"
 	if filters.get("mode_of_payment"):
 		cond += """ and exists (select 1 from `tabSales Invoice Payment` p where p.parent = si.name
 			and p.mode_of_payment = %(mode_of_payment)s and p.base_amount != 0)"""
 	rows = frappe.db.sql(
 		f"""
-		select si.name, si.posting_date, si.posting_time, si.is_return, si.owner, si.resto_waiter,
+		select si.name, si.posting_date, si.posting_time, si.is_return, si.owner, si.resto_waiter, si.resto_shift,
 			si.resto_order_type, si.resto_table, si.resto_guests, {ORDER_OF} as resto_order,
 			si.base_total, si.base_discount_amount, {ITEM_DISCOUNT} as item_discount,
 			ifnull((select sum(t.base_tax_amount_after_discount_amount) from `tabSales Taxes and Charges` t
@@ -84,6 +86,7 @@ def counter_sale():
 
 def by_invoice(filters, invoices):
 	orders = order_info({r.resto_order for r in invoices if r.resto_order})
+	labels = shift_labels([r.resto_shift for r in invoices])
 	data = []
 	for r in invoices:
 		o = orders.get(r.resto_order) or frappe._dict()
@@ -94,8 +97,10 @@ def by_invoice(filters, invoices):
 			continue
 		data.append(
 			{
-				"invoice": r.name,
+				"ref": order_ref(o.order_no) if r.resto_order else counter_sale(),
 				"posted": f"{r.posting_date} {r.posting_time}",
+				"shift_label": labels.get(r.resto_shift, ""),
+				"invoice": r.name,
 				"order": r.resto_order,
 				"order_type": _(order_type, context="Resto") if order_type else counter_sale(),
 				"table": r.resto_table or o.resto_table,
@@ -108,13 +113,16 @@ def by_invoice(filters, invoices):
 			}
 		)
 	columns = [
-		{"fieldname": "invoice", "label": _("Sales Invoice"), "fieldtype": "Link", "options": "Sales Invoice", "width": 150},
+		ref_column(),
 		{"fieldname": "posted", "label": _("Date and Time"), "fieldtype": "Datetime", "width": 150},
-		order_column(),
 		*common_columns(),
+		shift_column(),
+		# The system codes last: people read the order number and the time.
+		{"fieldname": "invoice", "label": _("Sales Invoice"), "fieldtype": "Link", "options": "Sales Invoice", "width": 150},
+		order_column(),
 	]
 	if data:
-		data.append(total_row(data, "payments", ("guests", *AMOUNTS)))
+		data.append(total_row(data, "ref", ("guests", *AMOUNTS)))
 	return columns, data, None, None, summary(data)
 
 
@@ -123,7 +131,7 @@ def by_order(filters, invoices):
 	for r in invoices:
 		# A bill with no order behind it is an order of its own.
 		grouped.setdefault(r.resto_order or ("", r.name), []).append(r)
-	if not (filters.get("cashier") or filters.get("mode_of_payment")):
+	if not (filters.get("cashier") or filters.get("mode_of_payment") or filters.get("shift")):
 		# Orders of the period that never had a submitted bill: open, cancelled, staff meals.
 		for name in frappe.db.sql_list(
 			"""select o.name from `tabResto Order` o
@@ -133,6 +141,7 @@ def by_order(filters, invoices):
 		):
 			grouped.setdefault(name, [])
 	orders = order_info({k for k in grouped if isinstance(k, str)})
+	labels = shift_labels([r.resto_shift for r in invoices] + [o.resto_shift for o in orders.values()])
 	data = []
 	for k, rows in grouped.items():
 		if isinstance(k, str):
@@ -143,8 +152,10 @@ def by_order(filters, invoices):
 			status = "Returned" if returned else o.status
 			order_type, waiter = o.order_type, o.waiter
 			row = {
+				"ref": order_ref(o.order_no),
 				"order": k,
 				"opened": o.opened_at,
+				"shift_label": labels.get(next((r.resto_shift for r in rows if r.resto_shift), o.resto_shift), ""),
 				"order_type": _(o.order_type, context="Resto"),
 				"table": o.resto_table,
 				"hall": o.hall,
@@ -155,8 +166,10 @@ def by_order(filters, invoices):
 			status = "Returned" if cint(r.is_return) or has_return(None, r.name) else "Paid"
 			order_type, waiter = r.resto_order_type or "", r.resto_waiter
 			row = {
+				"ref": counter_sale(),
 				"order": "",
 				"opened": f"{r.posting_date} {r.posting_time}",
+				"shift_label": labels.get(r.resto_shift, ""),
 				"order_type": _(order_type, context="Resto") if order_type else counter_sale(),
 				"table": r.resto_table,
 				"hall": "",
@@ -181,14 +194,30 @@ def by_order(filters, invoices):
 		data.append(row)
 	data.sort(key=lambda d: (str(d["opened"] or ""), d["order"] or d["invoices"]))
 	columns = [
-		order_column(),
+		ref_column(),
 		{"fieldname": "opened", "label": _("Opened At"), "fieldtype": "Datetime", "width": 150},
 		*common_columns(hall=True),
+		shift_column(),
+		# The system codes last: people read the order number and the time.
+		order_column(),
 		{"fieldname": "invoices", "label": _("Sales Invoices", context="Resto Orders Register"), "fieldtype": "Data", "width": 220},
 	]
 	if data:
-		data.append(total_row(data, "payments", ("guests", *AMOUNTS)))
+		data.append(total_row(data, "ref", ("guests", *AMOUNTS)))
 	return columns, data, None, None, summary(data)
+
+
+def order_ref(order_no):
+	"""An order as the floor calls it: its number of the day («طلب 12»)."""
+	return _("Order {0}", context="Resto Orders Register").format(order_no) if order_no else ""
+
+
+def ref_column():
+	return {"fieldname": "ref", "label": _("Order No.", context="Resto Orders Register"), "fieldtype": "Data", "width": 100}
+
+
+def shift_column():
+	return {"fieldname": "shift_label", "label": _("Shift"), "fieldtype": "Data", "width": 160}
 
 
 def order_column():
@@ -234,7 +263,7 @@ def order_info(names):
 		for o in frappe.get_all(
 			"Resto Order",
 			filters={"name": ("in", list(names))},
-			fields=["name", "opened_at", "order_type", "resto_table", "hall", "waiter", "guests", "status"],
+			fields=["name", "order_no", "opened_at", "order_type", "resto_table", "hall", "waiter", "guests", "status", "resto_shift"],
 		)
 	}
 

@@ -219,3 +219,36 @@ def date_list(filters):
 		result.append(d)
 		d = add_days(d, 1)
 	return result
+
+
+def shift_labels(names):
+	"""{shift: «وردية 2 – الأحد 07-12»}: a shift as people say it, the n-th shift opened that day
+	(per company) and the day, instead of its naming-series code (D-308)."""
+	from frappe.utils import add_days, formatdate
+
+	names = [n for n in set(names or []) if n]
+	if not names:
+		return {}
+	wanted = frappe.get_all("Resto Shift", filters={"name": ("in", names)}, fields=["name", "company", "opening_time"])
+	out = {}
+	for company, day in {(s.company, getdate(s.opening_time)) for s in wanted if s.opening_time}:
+		that_day = frappe.get_all(
+			"Resto Shift",
+			filters=[
+				["company", "=", company],
+				["docstatus", "<", 2],
+				["opening_time", ">=", f"{day} 00:00:00"],
+				["opening_time", "<", f"{add_days(day, 1)} 00:00:00"],
+			],
+			fields=["name"],
+			order_by="opening_time asc, name asc",
+			pluck="name",
+		)
+		for n, name in enumerate(that_day, 1):
+			if name in names:
+				out[name] = _("Shift {0} – {1} {2}", context="Resto Shift Label").format(
+					n, _(day.strftime("%A")), formatdate(day, "dd-MM")
+				)
+	for s in wanted:
+		out.setdefault(s.name, s.name)
+	return out

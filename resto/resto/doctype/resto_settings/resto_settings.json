@@ -46,6 +46,7 @@
   "drawer_cash_in_accounts",
   "salary_account",
   "fixed_expense_accounts",
+  "followed_accounts",
   "allow_side_changes",
   "charge_extra_sides",
   "free_extras_limit",
@@ -358,6 +359,13 @@
    "description": "Expenses paid once a month (rent, salaries, depreciation...): the daily profit and loss report can spread each over the days of its month. Empty: the salaries account, the accounts named rent and the depreciation accounts. A bill paid once a month, such as electricity, is spread only when listed here."
   },
   {
+   "fieldname": "followed_accounts",
+   "fieldtype": "Table MultiSelect",
+   "label": "Accounts to Follow",
+   "options": "Resto Expense Account",
+   "description": "Accounts the manager follows besides the cash, bank, supplier, customer and staff advance accounts, such as the owner's current account: the Main Accounts report shows each one's balance."
+  },
+  {
    "default": "0",
    "fieldname": "allow_side_changes",
    "fieldtype": "Check",
@@ -649,7 +657,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-11-28 20:00:00.000000",
+ "modified": "2026-12-07 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

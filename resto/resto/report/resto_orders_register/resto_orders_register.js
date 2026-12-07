@@ -34,6 +34,7 @@ frappe.query_reports["Resto Orders Register"] = {
 			],
 		},
 		{ fieldname: "cashier", label: __("Cashier"), fieldtype: "Link", options: "User" },
+		{ fieldname: "shift", label: __("Shift"), fieldtype: "Link", options: "Resto Shift" },
 		{ fieldname: "waiter", label: __("Waiter"), fieldtype: "Link", options: "User" },
 		{ fieldname: "mode_of_payment", label: __("Mode of Payment"), fieldtype: "Link", options: "Mode of Payment" },
 		{
@@ -54,7 +55,7 @@ frappe.query_reports["Resto Orders Register"] = {
 // The bills of an order link each to its invoice; the total row in bold.
 frappe.query_reports["Resto Orders Register"].formatter = function (value, row, column, data, default_formatter) {
 	if (data && data.is_total) {
-		return `<b>${column.fieldname === "payments" ? __("Total") : default_formatter(value, row, column, data)}</b>`;
+		return `<b>${column.fieldname === "ref" ? __("Total") : default_formatter(value, row, column, data)}</b>`;
 	}
 	if (column.fieldname === "invoices" && value) {
 		return String(value)

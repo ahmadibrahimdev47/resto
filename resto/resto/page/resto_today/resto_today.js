@@ -12,6 +12,7 @@ frappe.pages["resto-today"].on_page_show = function (wrapper) {
 
 class RestoToday {
 	static PERIODS = [
+		["shift", () => __("Current Shift", null, "Resto Today")],
 		["today", () => __("Today", null, "Resto")],
 		["yesterday", () => __("Yesterday", null, "Resto")],
 		["week", () => __("This Week", null, "Resto Today")],
@@ -20,13 +21,14 @@ class RestoToday {
 
 	constructor(page) {
 		this.page = page;
-		this.period = "today";
+		this.period = "shift";
 		page.add_inner_button(__("Refresh"), () => this.load());
 		$(page.body).html(`<style>${RestoToday.css()}</style>
 			<div class="rt-periods" role="tablist">${RestoToday.PERIODS.map(
 				([v, l]) => `<button type="button" class="btn btn-default btn-sm rt-period" data-period="${v}">${frappe.utils.escape_html(l())}</button>`
 			).join("")}</div>
 			<div class="rt-dates text-muted"></div>
+			<div class="rt-note alert alert-warning" style="display:none"></div>
 			<div class="rt-body"></div>`);
 		this.$body = $(page.body).find(".rt-body");
 		$(page.body).on("click", ".rt-period", (e) => {
@@ -64,6 +66,12 @@ class RestoToday {
 		};
 		const range = d.from_date === d.to_date ? frappe.datetime.str_to_user(d.from_date) : `${frappe.datetime.str_to_user(d.from_date)} – ${frappe.datetime.str_to_user(d.to_date)}`;
 		$(this.page.body).find(".rt-dates").text(range);
+		// No shift open: the board shows the day, and says so.
+		$(this.page.body)
+			.find(".rt-note")
+			.toggle(!!d.no_open_shift)
+			.text(__("No shift is open now: these are the figures of the day.", null, "Resto Today"));
+		$(this.page.body).find(".rt-period").each((_, b) => $(b).toggleClass("btn-primary", $(b).data("period") === (d.no_open_shift ? "today" : this.period)));
 		this.$body.html(
 			[
 				group(__("Sales"), [
@@ -71,12 +79,18 @@ class RestoToday {
 					card("orders", __("Orders", null, "Resto Daily Reports"), d.orders, d.orders.value),
 					card("bills", __("Bills"), d.bills, d.bills.value),
 					card("discount", __("Discounts"), d.discount, cur(d.discount.value)),
-					card("food_cost", __("Total Food Cost %"), d.food_cost, `${flt(d.food_cost.value, 1)}%`),
+					card("food_cost", __("Total Food Cost %"), d.food_cost, d.food_cost && `${flt(d.food_cost.value, 1)}%`),
 				]),
 				group(__("Collected", null, "Resto Today"), [
 					card("collected", __("Total Collected"), d.collected, cur(d.collected.value), "rt-main"),
 					...(d.payments || []).map((p, i) => card(`pay_${i}`, p.mode, p, cur(p.value))),
 					card("drawer", __("Cash in the Open Drawers", null, "Resto Today"), d.drawer, cur(d.drawer.value)),
+				]),
+				group(__("Money", null, "Resto Today"), [
+					card("safe", __("Main Safe", null, "Resto Today"), d.safe, d.safe && cur(d.safe.value)),
+					card("cash_and_bank", __("Cash and Bank", null, "Resto Main Accounts"), d.cash_and_bank, cur(d.cash_and_bank.value)),
+					card("supplier_dues", __("Supplier Dues", null, "Resto Main Accounts"), d.supplier_dues, cur(d.supplier_dues.value)),
+					card("stock_value", __("Stock Value", null, "Resto Today"), d.stock_value, d.stock_value && cur(d.stock_value.value)),
 				]),
 				group(__("Purchases and Expenses", null, "Resto Today"), [
 					card("purchases", __("Purchases (before Taxes)"), d.purchases, cur(d.purchases.value)),
@@ -87,7 +101,7 @@ class RestoToday {
 					card("open_tables", __("Tables Taken", null, "Resto Today"), d.open_tables, d.open_tables.value),
 					card("open_orders", __("Open Orders", null, "Resto Today"), d.open_orders, d.open_orders.value),
 					card("bill_requested", __("Bills Requested", null, "Resto Today"), d.bill_requested, d.bill_requested.value, d.bill_requested.value ? "rt-warn" : ""),
-					card("short_items", __("Short Items"), d.short_items, d.short_items.value, d.short_items.value ? "rt-alert" : ""),
+					card("short_items", __("Short Items"), d.short_items, d.short_items && d.short_items.value, d.short_items && d.short_items.value ? "rt-alert" : ""),
 				]),
 			].join("")
 		);

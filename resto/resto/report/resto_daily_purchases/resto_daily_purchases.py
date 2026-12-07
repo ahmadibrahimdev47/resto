@@ -27,6 +27,8 @@ def execute(filters=None):
 		return suppliers_by_day(filters, lines)
 	if view == "Items by Day":
 		return items_by_day(filters, lines)
+	if view == "Bills":
+		return by_bill(filters, lines)
 	return by_day(filters, lines)
 
 
@@ -211,3 +213,54 @@ def items_by_day(filters, lines):
 		*day_cols,
 	]
 	return columns, out, None, None, None
+
+
+def by_bill(filters, lines):
+	"""One row per purchase bill (or receipt not billed yet) of the period, as the Days view counts
+	it (D-308): its day, supplier, the supplier's own bill number, lines and amount; the document code last."""
+	bills = {}
+	for r in lines:
+		b = bills.setdefault(
+			(r.doctype, r.doc, r.day),
+			frappe._dict(day=r.day, doctype=r.doctype, doc=r.doc, supplier=r.supplier, lines=0, amount=0, drawer=cint(r.drawer), is_return=cint(r.is_return)),
+		)
+		b.lines += 1
+		b.amount += flt(r.amount)
+	invoices = [d for t, d, _day in bills if t == "Purchase Invoice"]
+	bill_nos = dict(frappe.get_all("Purchase Invoice", filters={"name": ("in", invoices or [""])}, fields=["name", "bill_no"], as_list=True))
+	data = []
+	for b in sorted(bills.values(), key=lambda b: (b.day, b.supplier or "", b.doc)):
+		if b.is_return:
+			kind = _("Return")
+		elif b.drawer:
+			kind = _("Cash Purchase from the Drawer", context="Resto Daily Reports")
+		elif b.doctype == "Purchase Receipt":
+			kind = _("Receipt Not Billed Yet", context="Resto Daily Reports")
+		else:
+			kind = _("Purchase Invoice")
+		data.append(
+			{
+				"day": b.day,
+				"supplier_name": frappe.get_cached_value("Supplier", b.supplier, "supplier_name") or b.supplier,
+				"bill_no": bill_nos.get(b.doc) or "",
+				"kind": kind,
+				"lines": b.lines,
+				"amount": b.amount,
+				"doctype": b.doctype,
+				"doc": b.doc,
+			}
+		)
+	columns = [
+		{"fieldname": "day", "label": _("Date"), "fieldtype": "Date", "width": 100},
+		{"fieldname": "supplier_name", "label": _("Supplier"), "fieldtype": "Data", "width": 170},
+		{"fieldname": "bill_no", "label": _("Supplier Invoice No"), "fieldtype": "Data", "width": 120},
+		{"fieldname": "kind", "label": _("Type"), "fieldtype": "Data", "width": 150},
+		{"fieldname": "lines", "label": _("Lines", context="Resto Daily Reports"), "fieldtype": "Int", "width": 70},
+		{"fieldname": "amount", "label": _("Purchases (before Taxes)"), "fieldtype": "Currency", "width": 150},
+		# The document code last: people read the supplier and the date.
+		{"fieldname": "doctype", "label": _("Document Type"), "fieldtype": "Data", "width": 10, "hidden": 1},
+		{"fieldname": "doc", "label": _("Document"), "fieldtype": "Dynamic Link", "options": "doctype", "width": 160},
+	]
+	if data:
+		data.append(total_row(data, "day", ["lines", "amount"]))
+	return columns, data, None, None, None
