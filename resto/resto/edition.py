@@ -27,13 +27,14 @@ LAYOUT = (
 	(
 		"Sales",
 		"receipt-text",
-		(("DocType", "Resto Order"), ("DocType", "Resto Shift"), ("Page", "resto-prices")),
+		(("DocType", "Resto Order"), ("DocType", "Resto Shift"), ("Page", "resto-customers"), ("Page", "resto-prices")),
 	),
 	(
 		"Purchases",
 		"shopping-cart",
 		(
 			("DocType", "Purchase Invoice"),
+			("Page", "resto-suppliers"),
 			("Report", "Resto Daily Purchases"),
 			("Report", "Accounts Payable Summary"),
 		),

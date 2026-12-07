@@ -2339,7 +2339,11 @@ class RestoFloor {
 		if (!data.sources.length) return frappe.msgprint(__("This shift has no cash payment method"));
 		// One id per dialog: a retried click after a lost answer gives the same purchase.
 		const request_id = frappe.utils.get_random(20);
-		const suppliers = [{ value: "", label: __("Cash Supplier", null, "Resto") }, ...data.suppliers.filter((x) => x.name !== data.cash_supplier).map((x) => ({ value: x.name, label: x.supplier_name || x.name }))];
+		// A searched list (D-334): «مورد نقدي» first and the default, «+ مورد جديد» last for whoever may add one.
+		const CASH = __("Cash Supplier", null, "Resto");
+		const NEW = "__new__";
+		const suppliers = [{ value: CASH, label: CASH }, ...data.suppliers.filter((x) => x.name !== data.cash_supplier).map((x) => ({ value: x.name, label: x.supplier_name || x.name }))];
+		const options = () => [...suppliers, ...(data.can_add_supplier ? [{ value: NEW, label: `+ ${__("New Supplier", null, "Resto Parties")}` }] : [])];
 		const total = (rows) => (rows || []).reduce((a, r) => a + flt(r.amount), 0);
 		const d = new frappe.ui.Dialog({
 			title: SM("Buy Goods"),
@@ -2383,7 +2387,22 @@ class RestoFloor {
 					],
 				},
 				source_field(data.sources, __("Paid From")),
-				{ fieldname: "supplier", fieldtype: "Select", label: __("Supplier"), options: suppliers, default: "" },
+				{
+					fieldname: "supplier",
+					fieldtype: "Autocomplete",
+					label: __("Supplier"),
+					options: options(),
+					default: CASH,
+					onchange: async () => {
+						if (d.get_value("supplier") !== NEW) return;
+						d.set_value("supplier", CASH);
+						const row = await resto.parties.new_supplier();
+						if (!row) return;
+						if (!suppliers.some((x) => x.value === row.name)) suppliers.push({ value: row.name, label: row.supplier_name || row.name });
+						d.fields_dict.supplier.set_data(options());
+						d.set_value("supplier", row.name);
+					},
+				},
 				{ fieldname: "remarks", fieldtype: "Data", label: __("Remarks") },
 				{ fieldname: "receipt", fieldtype: "Attach", label: __("Receipt") },
 			],
@@ -2391,6 +2410,9 @@ class RestoFloor {
 			primary_action: async (v) => {
 				const items = (v.items || []).filter((r) => r.item_code).map((r) => ({ item_code: r.item_code, qty: r.qty, amount: r.amount }));
 				if (!items.length) return frappe.msgprint(__("Add what was bought"));
+				// The cash supplier, or one of the list: a name typed and not chosen is not a supplier.
+				if (!v.supplier || v.supplier === CASH) v.supplier = "";
+				else if (!suppliers.some((x) => x.value === v.supplier)) return frappe.msgprint(__("Choose the supplier from the list", null, "Resto Parties"));
 				const sum = total(items);
 				// What will be paid and received, said back before anything is posted.
 				const info = await Promise.all(
@@ -2443,6 +2465,12 @@ class RestoFloor {
 				frappe.show_alert({ message: __("Cash purchase recorded: {0}", [pi]), indicator: "green" });
 			},
 		});
+		// «+ مورد جديد» stays at the end of the list whatever is typed.
+		const ac = d.fields_dict.supplier.awesomplete;
+		if (ac) {
+			const filter = ac.filter;
+			ac.filter = (item, input) => item.value === NEW || filter(item, input);
+		}
 		d.show();
 	}
 

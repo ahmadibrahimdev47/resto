@@ -1302,6 +1302,12 @@ def _purchase_invoice(shift, rows, total, src, supplier, warehouse, remarks):
 	return pi
 
 
+def _can_add_supplier():
+	from resto.resto.parties import can_add_supplier
+
+	return can_add_supplier()
+
+
 @frappe.whitelist()
 def purchase_data():
 	"""What the floor's Cash Purchase dialog needs."""
@@ -1313,9 +1319,11 @@ def purchase_data():
 		"modes": _cash_modes(shift),
 		"sources": sources.public(shift, sources.OUT),
 		"suppliers": frappe.get_all(
-			"Supplier", filters={"disabled": 0}, fields=["name", "supplier_name"], order_by="supplier_name", limit=500
+			"Supplier", filters={"disabled": 0}, fields=["name", "supplier_name"], order_by="supplier_name", limit=2000
 		),
 		"cash_supplier": settings.get("cash_supplier"),
+		# «+ مورد جديد» in the dialog (D-334); the server checks again when one is added.
+		"can_add_supplier": int(_can_add_supplier()),
 		"warehouse": settings.kitchen_warehouse,
 		# Above it a manager approves (None: never, or the user is a manager).
 		"approval_above": cap if cap and approval.pin_needed() else None,

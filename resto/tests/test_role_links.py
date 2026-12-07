@@ -84,7 +84,7 @@ class TestRoleLinks(IntegrationTestCase):
 	def test_the_items_link_opens_for_every_role_shown_it(self):
 		"""The items page (D-288) and the price grid (D-299): whoever sees the link opens the page;
 		the manager sees both, the floor roles neither, the kitchen the items alone."""
-		for label, page in (("Items", "resto-items"), ("Item Prices", "resto-prices")):
+		for label, page in (("Items", "resto-items"), ("Item Setup", "resto-prices")):
 			item = next(i for i in links() if i.get("label") == label)
 			self.assertEqual((item["link_type"], item["link_to"]), ("Page", page))
 		expected = {

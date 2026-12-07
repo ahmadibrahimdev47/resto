@@ -39,6 +39,7 @@
   "drawer_expense_accounts",
   "drawer_purchase_cap",
   "cash_supplier",
+  "cashier_add_supplier",
   "staff_advance_account",
   "staff_advance_cap",
   "self_advance_needs_manager",
@@ -334,6 +335,13 @@
    "options": "Supplier",
    "label": "Cash Supplier",
    "description": "The supplier of a cash purchase from the drawer when the cashier names none. Empty: a supplier called Cash Supplier is made on the first one."
+  },
+  {
+   "default": "1",
+   "description": "A cashier may add a new supplier from «Buy Goods» on the floor. Off: only a manager adds one.",
+   "fieldname": "cashier_add_supplier",
+   "fieldtype": "Check",
+   "label": "Cashier May Add a Supplier from Buy Goods"
   },
   {
    "fieldname": "staff_advance_account",
@@ -857,7 +865,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 23:00:00.000000",
+ "modified": "2026-12-08 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

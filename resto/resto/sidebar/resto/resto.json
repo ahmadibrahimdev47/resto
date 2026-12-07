@@ -160,6 +160,22 @@
    "open_in_new_tab": 0,
    "show_arrow": 0,
    "type": "Link",
+   "label": "Customers",
+   "link_type": "Page",
+   "link_to": "resto-customers",
+   "icon": ""
+  },
+  {
+   "added": 0,
+   "child": 1,
+   "collapsible": 1,
+   "hidden": 0,
+   "indent": 0,
+   "is_default_module": 0,
+   "keep_closed": 0,
+   "open_in_new_tab": 0,
+   "show_arrow": 0,
+   "type": "Link",
    "label": "Workers",
    "link_type": "DocType",
    "link_to": "Employee",
@@ -239,7 +255,7 @@
    "open_in_new_tab": 0,
    "show_arrow": 0,
    "type": "Link",
-   "label": "Item Prices",
+   "label": "Item Setup",
    "link_type": "Page",
    "icon": "",
    "link_to": "resto-prices"
@@ -258,6 +274,22 @@
    "label": "Purchase Invoices",
    "link_type": "DocType",
    "link_to": "Purchase Invoice",
+   "icon": ""
+  },
+  {
+   "added": 0,
+   "child": 1,
+   "collapsible": 1,
+   "hidden": 0,
+   "indent": 0,
+   "is_default_module": 0,
+   "keep_closed": 0,
+   "open_in_new_tab": 0,
+   "show_arrow": 0,
+   "type": "Link",
+   "label": "Suppliers",
+   "link_type": "Page",
+   "link_to": "resto-suppliers",
    "icon": ""
   },
   {
@@ -1074,7 +1106,7 @@
    "icon": ""
   }
  ],
- "modified": "2026-12-07 15:00:00.000000",
+ "modified": "2026-12-08 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto",

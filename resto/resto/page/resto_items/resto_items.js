@@ -84,7 +84,7 @@ class RestoItems {
 				this.auto_reorder = d.auto_reorder;
 				if (!this.price_button && d.can_price) {
 					// Every price of each dish on one row (D-299).
-					this.price_button = this.page.add_inner_button(__("Item Prices", null, "Resto Prices"), () => frappe.set_route("resto-prices"));
+					this.price_button = this.page.add_inner_button(__("Item Setup", null, "Resto Prices"), () => frappe.set_route("resto-prices"));
 				}
 				if (!this.new_button && d.can_create) {
 					this.new_button = this.page.set_primary_action(__("New Item", null, "Resto Items"), () => frappe.new_doc("Item"), "add");
@@ -162,81 +162,15 @@ class RestoItems {
 	}
 
 	reorder_dialog(it) {
-		const unit = __(it.stock_uom || "");
-		let rows = [];
-		const fill = () => {
-			const r = rows.find((x) => x.warehouse === d.get_value("warehouse"));
-			d.set_value("level", RestoItems.num(r ? r.level : 0));
-			d.set_value("qty", r ? RestoItems.num(r.qty) : "");
-			d.set_value("material_request_type", r ? r.type : "Purchase");
-		};
-		const d = new frappe.ui.Dialog({
-			title: __("Reorder Level of {0}", [it.item_name || it.name], "Resto Items"),
-			fields: [
-				{
-					fieldname: "warehouse",
-					fieldtype: "Link",
-					options: "Warehouse",
-					label: __("Warehouse"),
-					reqd: 1,
-					default: this.kitchen,
-					get_query: () => ({ filters: { is_group: 0, disabled: 0 } }),
-					onchange: () => fill(),
-				},
-				{
-					fieldname: "level",
-					fieldtype: "Data", // a Float field shows every decimal of the site's precision: 10.00000
-					input_type: "number",
-					label: `${__("Reorder Level", null, "Resto Items")} (${unit})`,
-					description: __("When the stock falls to this quantity, the item is due to be ordered.", null, "Resto Items"),
-				},
-				{ fieldname: "qty", fieldtype: "Data", input_type: "number", label: `${__("Quantity to Order", null, "Resto Items")} (${unit})`, reqd: 1 },
-				{
-					fieldname: "material_request_type",
-					fieldtype: "Select",
-					label: __("Raises", null, "Resto Items"),
-					options: ["Purchase", "Transfer", "Material Issue", "Manufacture"].map((v) => ({ value: v, label: __(v) })),
-					default: "Purchase",
-				},
-				{
-					fieldname: "note",
-					fieldtype: "HTML",
-					options: this.auto_reorder
-						? ""
-						: `<div class="text-muted small">${frappe.utils.escape_html(
-								__("The daily reorder check is off in Stock Settings: the level shows in the reports but raises no material request.", null, "Resto Items")
-						  )}</div>`,
-				},
-			],
-			primary_action_label: __("Save"),
-			primary_action: (v) => this.save_reorder(it, d, v),
-			secondary_action_label: __("Remove", null, "Resto Items"),
-			secondary_action: () => this.save_reorder(it, d, { warehouse: d.get_value("warehouse"), remove: 1 }),
-		});
-		d.show();
-		frappe.call("resto.resto.items.get_reorder", { item_code: it.name }).then((r) => {
-			rows = r.message || [];
-			fill();
-		});
-	}
-
-	save_reorder(it, d, values) {
-		if (!values.warehouse) return;
-		if (!values.remove && [values.level || 0, values.qty].some((v) => v === "" || isNaN(Number(v)))) {
-			frappe.msgprint(__("Enter the level and the quantity as numbers", null, "Resto Items"));
-			return;
-		}
-		frappe
-			.call({ method: "resto.resto.items.set_reorder", args: { item_code: it.name, ...values }, freeze: true })
-			.then(() => frappe.call("resto.resto.items.get_reorder", { item_code: it.name }))
-			.then((r) => {
-				const rows = r.message || [];
+		resto.reorder_dialog(it, {
+			kitchen: this.kitchen,
+			auto_reorder: this.auto_reorder,
+			on_saved: (rows) => {
 				it.reorder = rows.find((x) => x.warehouse === this.kitchen) || rows[0] || null;
 				it.reorder_count = rows.length;
-				d.hide();
-				frappe.show_alert({ message: __("Reorder level saved", null, "Resto Items"), indicator: "green" });
 				this.render();
-			});
+			},
+		});
 	}
 
 	static num(v) {

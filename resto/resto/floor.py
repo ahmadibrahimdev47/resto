@@ -541,26 +541,34 @@ def _looks_like_phone(text):
 	return bool(text) and all(ch.isdigit() or ch in " -+()" for ch in text.translate(_DIGITS))
 
 
+def customer_match(txt):
+	"""(where on `tabCustomer` c, its %(t)s value) for a search: a phone (theirs or a linked
+	contact's) of 4 digits or more, or 2 letters or more of the name or delivery address. None when
+	too short to search."""
+	txt = (txt or "").strip()
+	if _looks_like_phone(txt):
+		phone = _phone(txt) or ""
+		if len(phone) < 4:
+			return None
+		where = """c.mobile_no like %(t)s or c.name in (
+			select dl.link_name from `tabDynamic Link` dl
+			join `tabContact Phone` cp on cp.parent = dl.parent and cp.parenttype = 'Contact'
+			where dl.parenttype = 'Contact' and dl.link_doctype = 'Customer' and cp.phone like %(t)s)"""
+		return where, f"%{phone}%"
+	if len(txt) < 2:
+		return None
+	return "c.name like %(t)s or c.customer_name like %(t)s or c.resto_address like %(t)s", f"%{txt}%"
+
+
 @frappe.whitelist()
 def search_customers(txt=""):
 	"""Customers by phone (theirs or a linked contact's: 4 digits or more), or by name or delivery
 	address; the latest first."""
 	require_role(*STAFF)
-	txt = (txt or "").strip()
-	if _looks_like_phone(txt):
-		phone = _phone(txt) or ""
-		if len(phone) < 4:
-			return []
-		where = """c.mobile_no like %(t)s or c.name in (
-			select dl.link_name from `tabDynamic Link` dl
-			join `tabContact Phone` cp on cp.parent = dl.parent and cp.parenttype = 'Contact'
-			where dl.parenttype = 'Contact' and dl.link_doctype = 'Customer' and cp.phone like %(t)s)"""
-		like = f"%{phone}%"
-	else:
-		if len(txt) < 2:
-			return []
-		where = "c.name like %(t)s or c.customer_name like %(t)s or c.resto_address like %(t)s"
-		like = f"%{txt}%"
+	match = customer_match(txt)
+	if not match:
+		return []
+	where, like = match
 	return frappe.db.sql(
 		f"""select c.name, c.customer_name, c.mobile_no, c.resto_address
 		from `tabCustomer` c
