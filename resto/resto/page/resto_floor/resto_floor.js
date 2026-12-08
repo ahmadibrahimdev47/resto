@@ -274,6 +274,36 @@ const dur = (minutes) => {
 const minutes_since = (dt) => (dt ? Math.max(0, Math.floor((Date.now() - frappe.datetime.str_to_obj(dt).getTime()) / 60000)) : 0);
 // A dialog whose primary action cannot be undone (a cancel): its button in red.
 const danger_primary = (d) => d.get_primary_btn().removeClass("btn-primary").addClass("btn-danger");
+// A cancel dialog in resto's look (D-341): a red head, the safe button «رجوع» (never «إلغاء», the
+// action itself), and the usual reasons as chips that fill the reason field; the field stays, required
+// or marked optional as Resto Settings says. Nothing of what is sent changes.
+const cancel_look = (d, reason_field) => {
+	d.$wrapper.addClass("rs-cancel-dlg").find(".modal-content").addClass("rs");
+	d.set_secondary_action_label(__("Back", null, "Resto Cancel"));
+	d.set_secondary_action(() => d.hide());
+	const f = reason_field && d.fields_dict[reason_field];
+	if (!f || !f.$wrapper) return;
+	if (!f.df.reqd) f.$wrapper.find(".control-label").first().append(` <span class="rs-opt">${__("(optional)")}</span>`);
+	const quick = [
+		__("Customer request", null, "Resto Cancel"),
+		__("Order mistake", null, "Resto Cancel"),
+		__("Kitchen delay", null, "Resto Cancel"),
+		__("Customer left", null, "Resto Cancel"),
+	];
+	const $chips = $(`<div class="rs-reasons" role="group">${quick.map((q) => `<button type="button" class="rs-reason" aria-pressed="false">${esc(q)}</button>`).join("")}</div>`);
+	const $label = f.$wrapper.find(".control-label").first();
+	if ($label.length) $label.after($chips);
+	else f.$wrapper.prepend($chips);
+	const mark = () => {
+		const now = String(f.get_value() || "").trim();
+		$chips.find(".rs-reason").each((_, b) => $(b).attr("aria-pressed", String($(b).text() === now)));
+	};
+	$chips.on("click", ".rs-reason", (e) => {
+		const t = $(e.currentTarget).text();
+		Promise.resolve(f.set_value(String(f.get_value() || "").trim() === t ? "" : t)).then(mark);
+	});
+	if (f.$input) f.$input.on("input change", mark);
+};
 const fmt_qty = (q) => (flt(q) % 1 ? flt(q).toFixed(2).replace(/0$/, "") : String(cint(q)));
 
 // Changes made on the order screen and not yet saved on the server (D-213): kept in this browser,
@@ -1408,8 +1438,8 @@ class RestoFloor {
 				{
 					fieldname: "items",
 					fieldtype: "HTML",
-					options: `<p>${__("These dishes were not sent to the kitchen; nothing goes to waste:")}</p>
-						<ul>${data.items.map((i) => `<li>${esc(i.item_name)} × ${fmt_qty(i.qty)}</li>`).join("")}</ul>`,
+					options: `<div class="rs-banner"><div><b>${__("These dishes were not sent to the kitchen; nothing goes to waste:")}</b>
+						<ul class="rs-cancel-list">${data.items.map((i) => `<li><span class="rs-num">${fmt_qty(i.qty)}</span> × ${esc(i.item_name)}</li>`).join("")}</ul></div></div>`,
 				},
 				{ fieldname: "reason", fieldtype: "Data", label: __("Reason"), reqd: data.reasons_required ? 1 : 0 },
 			],
@@ -1420,6 +1450,7 @@ class RestoFloor {
 			},
 		});
 		danger_primary(d);
+		cancel_look(d, "reason");
 		d.show();
 	}
 
@@ -4738,13 +4769,15 @@ class RestoFloor {
 	cancel() {
 		const o = this.order;
 		const sent = (o.items || []).filter((d) => !["Not Sent", "Void"].includes(d.kitchen_status));
-		const fields = [{ fieldname: "reason", fieldtype: "Small Text", label: __("Cancel Reason"), reqd: this.floor.reasons_required === 0 ? 0 : 1 }];
+		const fields = [];
 		if (sent.length) {
 			// What the kitchen already made is posted as waste; what it did not make stays in stock.
+			const n = sent.reduce((t, d) => t + flt(d.qty), 0);
 			fields.push({
 				fieldname: "cooked_help",
 				fieldtype: "HTML",
-				options: `<p><b>${__("Already cooked?")}</b> <span class="text-muted">${__("Tick the dishes the kitchen already made: their ingredients are posted as waste.")}</span></p>`,
+				options: `<div class="rs-banner rs-banner--warn"><div><b>${__("Already sent to the kitchen: {0}", [fmt_qty(n)], "Resto Cancel")}</b>
+					<span>${__("Tick the dishes the kitchen already made: their ingredients are posted as waste.")}</span></div></div>`,
 			});
 			fields.push(
 				...resto.cooked_fields(
@@ -4754,6 +4787,7 @@ class RestoFloor {
 				)
 			);
 		}
+		fields.push({ fieldname: "reason", fieldtype: "Small Text", label: __("Cancel Reason"), reqd: this.floor.reasons_required === 0 ? 0 : 1 });
 		const d = frappe.prompt(
 			fields,
 			async (v) => {
@@ -4763,10 +4797,11 @@ class RestoFloor {
 				await call("cancel_order", { order: o.name, reason: v.reason, cooked: JSON.stringify(cooked), ...ok }, true);
 				this.close_order();
 			},
-			__("Cancel Order"),
+			`${__("Cancel Order")} · ${o.order_type === "Dine In" && o.resto_table ? __("Table {0}", [esc(o.resto_table)], "Resto") : o.order_no ? __("Order {0}", [o.order_no], "Resto") : esc(o.name)}`,
 			__("Cancel Order")
 		);
 		danger_primary(d);
+		cancel_look(d, "reason");
 	}
 
 	// ------------------------------------------------------------------ payment

@@ -75,3 +75,20 @@ body[data-route^="resto-kitchen"] .modal-footer :is(.btn, .es-button),
 body[data-route^="resto-today"] .modal-footer :is(.btn, .es-button) {
 	min-height: 48px; padding-inline: 20px; font-size: 15px; font-weight: 700; border-radius: 10px;
 }
+/* Banners: results, warnings, errors (D-336). */
+.rs-banner { display: flex; gap: var(--rs-space-3); align-items: flex-start; padding: var(--rs-space-3) var(--rs-space-4); margin-bottom: var(--rs-space-3);
+	border-radius: var(--rs-radius-md); background: var(--rs-surface-2); color: var(--rs-ink-2); }
+.rs-banner > div { display: flex; flex-direction: column; gap: 2px; }
+.rs-banner--warn { background: var(--rs-held-soft); color: var(--rs-held-ink); }
+.rs-banner--ok { background: var(--rs-ready-soft); color: var(--rs-ready-ink); }
+.rs-banner--err { background: var(--rs-danger-soft); color: var(--rs-danger-ink); }
+/* A cancel dialog (D-341): a red head, the action in red, «رجوع» the safe button, reasons as chips. */
+.rs-cancel-dlg .modal-header { background: var(--rs-danger-soft); color: var(--rs-danger-ink); }
+.rs-cancel-dlg .modal-header .modal-title { color: inherit; }
+.rs-cancel-dlg .modal-footer :is(.btn-primary, .btn-danger, .btn-modal-primary) { background: var(--rs-danger); border-color: var(--rs-danger); color: var(--rs-on-danger); }
+.rs-cancel-list { margin: 4px 0 0; padding-inline-start: 18px; }
+.rs-reasons { display: flex; flex-wrap: wrap; gap: var(--rs-space-2); margin: 2px 0 8px; }
+.rs-reason { min-height: 40px; padding-inline: 14px; border-radius: var(--rs-radius-md); border: 1px solid var(--rs-line-strong); background: var(--rs-surface);
+	color: var(--rs-ink); font: inherit; font-size: 14px; font-weight: 700; cursor: pointer; }
+.rs-reason[aria-pressed="true"] { background: var(--rs-saffron-soft); border-color: var(--rs-saffron); color: var(--rs-saffron-ink); box-shadow: inset 0 0 0 1px var(--rs-saffron); }
+.rs-opt { font-weight: 400; color: var(--rs-muted); }
