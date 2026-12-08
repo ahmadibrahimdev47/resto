@@ -4916,8 +4916,9 @@ class RestoFloor {
 				$rest.removeClass("g").addClass("r").find("span").text(__("Remaining"));
 				$rest.find("b").text(money(rest));
 			} else {
-				$rest.removeClass("r").addClass("g").find("span").text(__("Change", null, "Resto"));
-				$rest.find("b").text(money(-rest));
+				const full = -rest <= EPS;
+				$rest.removeClass("r").addClass("g").find("span").text(full ? __("Paid in Full") : __("Change", null, "Resto"));
+				$rest.find("b").text(full ? "✓" : money(-rest));
 			}
 			const $acc = $w.find(".rf-onacc");
 			$acc.toggle(rest > EPS);
@@ -5531,8 +5532,12 @@ class RestoFloor {
 			.rf-order { height:auto; } .rf-ocols { flex-direction:column; } .rf-cart { width:100%; border-inline-start:0; border-top:1px solid var(--rf-line); }
 			.rf-items { max-height:55vh; } .rf-grid { grid-template-columns:repeat(auto-fill, minmax(140px, 1fr)) !important; }
 			.rf-grid .rf-tbl { grid-row:auto !important; grid-column:auto !important; }
-			.rf-order { padding-bottom:180px; }
-			.rf-cfoot { position:fixed; bottom:0; inset-inline:0; z-index:20; background:var(--rf-card); box-shadow:0 -6px 16px rgba(0,0,0,.12); padding:10px 14px; gap:8px; }
+			/* The cart's parts join the order column, so its foot can stick to the bottom of the page
+			   body while the menu scrolls, within the page (not under the desk sidebar). */
+			.rf-cart { display:contents; }
+			.rf-chead, .rf-kslot, .rf-lines { background:var(--rf-card); }
+			.rf-chead { border-top:1px solid var(--rf-line); }
+			.rf-cfoot { position:sticky; bottom:0; z-index:20; background:var(--rf-card); box-shadow:0 -6px 16px rgba(0,0,0,.12); padding:10px 14px; gap:8px; }
 			.rf-cfoot .rf-trow, .rf-cfoot .rf-totals > small { display:none; }
 			.rf-cfoot .rf-grand { margin-top:0; padding:6px 12px; }
 			.rf-cfoot .rf-cbtns { display:grid; grid-template-columns:minmax(0, 2fr) minmax(0, 1fr); gap:8px; }
@@ -5593,6 +5598,7 @@ class RestoFloor {
 		.rf-psplit { align-self:flex-start; }
 		.rf-paidmsg { font-size:16px; display:flex; flex-direction:column; gap:8px; }
 		.rf-paidchg { font-size:22px; }
+		@media (max-width: 1100px) { .rf-pmodes { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
 		@media (max-width: 900px) { .rf-root.rf-pay { flex-direction:column; } .rf-pbill { width:auto; } .rf-quicks { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
 		/* invoices (D-215) */
 		.rf-inv { flex:1; min-height:0; display:flex; gap:16px; padding:0 16px 16px; }

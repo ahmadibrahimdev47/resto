@@ -70,8 +70,8 @@
 .rs-chip--brand { background: var(--rs-saffron-soft); color: var(--rs-saffron-ink); }
 @media (prefers-reduced-motion: reduce) { .rs *, .rf-root * { transition: none !important; } }
 /* Dialogs opened on resto's screens: full-size buttons, like the screens' own (D-336). */
-body[data-route^="resto-floor"] .modal-footer .btn,
-body[data-route^="resto-kitchen"] .modal-footer .btn,
-body[data-route^="resto-today"] .modal-footer .btn {
+body[data-route^="resto-floor"] .modal-footer :is(.btn, .es-button),
+body[data-route^="resto-kitchen"] .modal-footer :is(.btn, .es-button),
+body[data-route^="resto-today"] .modal-footer :is(.btn, .es-button) {
 	min-height: 48px; padding-inline: 20px; font-size: 15px; font-weight: 700; border-radius: 10px;
 }
