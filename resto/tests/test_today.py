@@ -238,7 +238,8 @@ class TestReportsHub(IntegrationTestCase):
 		rows = {r["report"]: r for g in reports_hub.get_reports() for r in g["reports"]}
 		# ERPNext's reorder level opens with a period (D-346); the cashier's words find the drawer.
 		if "Itemwise Recommended Reorder Level" in rows:
-			self.assertEqual(set(rows["Itemwise Recommended Reorder Level"]["filters"]), {"company", "from_date", "to_date"})
+			self.assertEqual(set(rows["Itemwise Recommended Reorder Level"]["filters"]), {"item_group", "from_date", "to_date"})
+			self.assertTrue(rows["Itemwise Recommended Reorder Level"]["filters"]["item_group"])
 		self.assertTrue(rows["Resto Daily Sales"]["keywords"])
 		self.assertNotIn("filters", rows["Resto Daily Sales"])
 		frappe.set_user(user_with("Accounts User"))

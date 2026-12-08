@@ -72,11 +72,12 @@ KEYWORDS = {
 
 
 def _defaults(name):
-	"""Filters a report needs to open at all (D-346): ERPNext's reorder level wants a period."""
+	"""Filters a report needs to open at all (D-347): ERPNext's reorder level wants a period and an
+	item group (it has no company filter); the root group takes every item."""
 	if name == "Itemwise Recommended Reorder Level":
-		from erpnext import get_default_company
+		from frappe.utils.nestedset import get_root_of
 
-		return {"company": get_default_company(), "from_date": add_days(nowdate(), -30), "to_date": nowdate()}
+		return {"item_group": get_root_of("Item Group"), "from_date": add_days(nowdate(), -30), "to_date": nowdate()}
 	return None
 
 
