@@ -2436,4 +2436,4 @@
 "Counted when the shift is closed","يُعدّ عند إغلاق الوردية","Resto Shift"
 "Not enough {0} in {1} for this bill: {2} needed, {3} in stock. {4} holds {5}: transfer it to {1} first; nothing was billed.","لا يكفي {0} في {1} لهذه الفاتورة: المطلوب {2} والموجود {3}. يوجد {5} في {4}: حوّله إلى {1} أولًا؛ لم تُصدر أي فاتورة.",""
 "Cash Sales","مبيعات نقدية","Resto Shift"
-"Late · {0} min","متأخر · {0} د","Resto Kitchen"
+"Late · {0}","متأخر · {0}","Resto Kitchen"

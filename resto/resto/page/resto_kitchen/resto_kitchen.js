@@ -147,8 +147,11 @@ class RestoKitchen {
 	}
 
 	// A ticket's age: «late» once past the late minutes of Resto Settings.
+	// Past an hour in hours, past a day in days, as the floor shows it.
 	time_text(m) {
-		return m >= this.late ? __("Late · {0} min", [m], "Resto Kitchen") : __("{0} min", [m]);
+		const h = Math.floor(m / 60);
+		const age = h >= 24 ? __("{0} d {1} h", [Math.floor(h / 24), h % 24]) : h ? __("{0} h {1} min", [h, m % 60]) : __("{0} min", [m]);
+		return m >= this.late ? __("Late · {0}", [age], "Resto Kitchen") : age;
 	}
 
 	// The order's number of the day, the same on every ticket of the order and on its bill (D-221), and
@@ -673,6 +676,8 @@ class RestoKitchen {
 		.rk-out:disabled { cursor:default; }
 		.rk-out-none { color:var(--rs-muted); }
 		.rk-board { display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:14px; align-items:start; }
+		/* The last ticket scrolls clear of the sticky sold-out strip. */
+		.rk-board:has(~ .rk-soldout:not(:empty)) { padding-bottom:96px; }
 		.rk-empty { font-size:20px; color:var(--rs-muted); padding:40px; text-align:center; grid-column:1/-1; }
 		.rk-ticket { display:flex; flex-direction:column; background:var(--rs-surface); border:1px solid var(--rs-line); border-radius:var(--rs-radius-lg);
 			overflow:hidden; box-shadow:var(--rs-shadow-1); }
@@ -730,6 +735,6 @@ class RestoKitchen {
 		.rk-alert.rs-banner--err { border:2px solid var(--rs-danger); }
 		.rk-autoprint-on { background:var(--rs-ready-soft) !important; color:var(--rs-ready-ink) !important; border-color:var(--rs-ready) !important; }
 		.rk-autoprint-off { background:var(--rs-danger-soft) !important; color:var(--rs-danger-ink) !important; border-color:var(--rs-danger) !important; }
-		@media (max-width: 575px) { .rk-board { grid-template-columns:1fr; } .rk-dayrow { flex-wrap:wrap; } }`;
+		@media (max-width: 575px) { .rk-board { grid-template-columns:1fr; } .rk-board:has(~ .rk-soldout:not(:empty)) { padding-bottom:180px; } .rk-dayrow { flex-wrap:wrap; } }`;
 	}
 }
