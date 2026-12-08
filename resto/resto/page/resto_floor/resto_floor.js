@@ -540,7 +540,7 @@ class RestoFloor {
 		// One short line however many ran out (D-330); «عرض» lists them.
 		return `<div class="rf-banner rf-prep-out"><div>${resto.prep_out.summary(list)}</div>
 			<button class="rf-btn" data-prep-act="dismiss_all">${__("Not Now", null, "Resto Sold Out")}</button>
-			<button class="rf-btn rf-btn-cancel" data-prep-act="show">${__("Show", null, "Resto Sold Out")}</button></div>`;
+			<button class="rf-btn" data-prep-act="show">${__("Show", null, "Resto Sold Out")}</button></div>`;
 	}
 
 	async prep_out_act($b) {
@@ -1583,25 +1583,27 @@ class RestoFloor {
 			seq: 0,
 		};
 		d.resto_customer = st;
+		// Drawn in resto's own look (D-336): the current customer on top, the walk-in one tap away,
+		// each customer found a row to tap, «+ إضافة عميل جديد» the last row.
+		const uid = Math.random().toString(36).slice(2, 8);
 		$b.html(`
-			<div class="rf-cbox">
-				<label class="control-label">${__("Customer")}</label>
+			<div class="rf-root rf-mdlg rf-cbox">
 				<div class="rf-cpick"></div>
 				<div class="rf-cfind">
-					<div class="rf-csearch">${ICON.search}<input class="form-control" data-c="q" autocomplete="off"
-						placeholder="${__("Search for a customer by name or phone")}"></div>
+					<label class="rf-clabel" for="rf-cq-${uid}">${__("Search for a customer by name or phone")}</label>
+					<div class="rf-csearch">${ICON.search}<input class="form-control" id="rf-cq-${uid}" data-c="q" autocomplete="off"
+						placeholder="${__("Name or phone")}"></div>
 					<div class="rf-cfound"></div>
 				</div>
 				<div class="rf-cnew" style="display:none">
 					<div class="rf-cnew-title">${__("New Customer")}</div>
-					<input class="form-control" data-c="name" placeholder="${__("Customer Name")}">
-					<input class="form-control" data-c="phone" dir="ltr" inputmode="tel" placeholder="${__("Phone")}">
+					<label class="rf-clabel">${__("Customer Name")}<input class="form-control" data-c="name"></label>
+					<label class="rf-clabel">${__("Phone")} <span class="rf-copt">${__("(optional)")}</span><input class="form-control" data-c="phone" dir="ltr" inputmode="tel"></label>
 					<div class="rf-cnew-acts">
-						<button class="btn btn-sm btn-primary" data-c="save">${__("Save and Choose")}</button>
-						<button class="btn btn-sm btn-default" data-c="cancel">${__("Cancel")}</button>
+						<button class="rf-btn rf-btn-p" data-c="save">${__("Save and Choose")}</button>
+						<button class="rf-btn" data-c="cancel">${__("Cancel")}</button>
 					</div>
 				</div>
-				<button class="btn btn-sm btn-default rf-caddbtn" data-c="add">+ ${__("Add a New Customer")}</button>
 				<div class="rf-cwhere"></div>
 			</div>`);
 		const $q = $b.find("[data-c=q]");
@@ -1611,23 +1613,29 @@ class RestoFloor {
 		st.digits = digits;
 		const draw = () => {
 			const p = st.picked;
-			$b.find(".rf-cpick").toggle(!!p).html(
-				p
-					? `<span class="rf-cok">✓</span><b>${esc(p.customer_name || p.name)}</b>${p.mobile_no ? `<span class="rf-muted"> · <bdi dir="ltr">${esc(p.mobile_no)}</bdi></span>` : ""}
-						<span class="rf-spacer"></span><button class="btn btn-xs btn-default" data-c="change">${__("Change", null, "Resto Customer")}</button>`
-					: ""
+			const k = !p && st.kept && st.kept.customer_name ? st.kept : null;
+			const now = p
+				? `<b>${esc(p.customer_name || p.name)}</b>${p.mobile_no ? ` · <bdi dir="ltr">${esc(p.mobile_no)}</bdi>` : ""}`
+				: k
+				? `<b>${esc(k.customer_name)}</b>`
+				: `<b>${__("Walk-in Customer", null, "Resto Customer")}</b>`;
+			$b.find(".rf-cpick").html(
+				`<span class="rf-cnow">${__("Current: {0}", [now], "Resto Customer")}</span><span class="rf-spacer"></span>
+				${p || k ? `<button class="rf-btn rf-sm" data-c="walkin">${__("Walk-in Customer", null, "Resto Customer")}</button>` : ""}
+				${p ? `<button class="rf-btn rf-sm" data-c="change">${__("Change", null, "Resto Customer")}</button>` : ""}`
 			);
 			$b.find(".rf-cfind").toggle(!p && !st.adding);
 			$b.find(".rf-cnew").toggle(!p && st.adding);
-			$b.find(".rf-caddbtn").toggle(!p && !st.adding);
 			$b.find(".rf-cfound").html(
 				st.found
 					.map(
-						(c, i) => `<div class="rf-crow"><div class="rf-cinfo"><b>${esc(c.customer_name)}</b>${c.mobile_no ? ` <bdi dir="ltr" class="rf-muted">${esc(c.mobile_no)}</bdi>` : ""}
-							${c.resto_address ? `<div class="rf-muted small">${esc(c.resto_address)}</div>` : ""}</div>
-							<button class="btn btn-xs btn-primary" data-pick="${i}">${__("Choose", null, "Resto Customer")}</button></div>`
+						(c, i) => `<button type="button" class="rf-cres" data-pick="${i}"><span class="rf-cinfo"><b>${esc(c.customer_name)}</b>
+							<small>${[c.mobile_no ? `<bdi dir="ltr">${esc(c.mobile_no)}</bdi>` : "", esc(c.resto_address || "")].filter(Boolean).join(" · ")}</small></span>
+							<span class="rf-cres-go">${__("Choose", null, "Resto Customer")}</span></button>`
 					)
-					.join("") + (st.searched && !st.found.length ? `<div class="rf-muted small">${__("No customer found: add them as a new customer")}</div>` : "")
+					.join("") +
+					(st.searched && !st.found.length ? `<div class="rf-cres rf-cnone">${__("No customer found: add them as a new customer")}</div>` : "") +
+					`<button type="button" class="rf-cres rf-cres-add" data-c="add"><span>+ ${__("Add a New Customer")}</span><small>${__("Not found?", null, "Resto Customer")}</small></button>`
 			);
 			let where;
 			if (p) where = __("The customer is kept in the customer list and shows on the bill");
@@ -1635,8 +1643,8 @@ class RestoFloor {
 			else if (($q.val() || "").trim()) where = __("Choose a customer from the list, or add a new one");
 			else if (st.kept && st.kept.customer_name)
 				where = `${__("The name is on this order only: {0}", [`<b>${esc(st.kept.customer_name)}</b>`])}
-					<button class="btn btn-xs btn-default" data-c="register">${__("Register as a Customer")}</button>
-					<button class="btn btn-xs btn-default" data-c="forget">${__("Clear")}</button>`;
+					<button class="rf-btn rf-sm" data-c="register">${__("Register as a Customer")}</button>
+					<button class="rf-btn rf-sm" data-c="forget">${__("Clear")}</button>`;
 			else where = __("No customer: the bill goes to the walk-in customer");
 			$b.find(".rf-cwhere").html(where);
 		};
@@ -1701,6 +1709,15 @@ class RestoFloor {
 				st.picked = null;
 				draw();
 				$q.trigger("focus");
+			} else if (c === "walkin") {
+				// The walk-in customer in one tap: nobody chosen and nothing kept, as on a new order.
+				st.picked = null;
+				st.kept = null;
+				st.adding = false;
+				st.found = [];
+				st.searched = false;
+				$q.val("");
+				draw();
 			} else if (c === "add") {
 				// What was typed in the search goes where it belongs.
 				const typed = ($q.val() || "").trim();
@@ -2530,7 +2547,7 @@ class RestoFloor {
 			},
 		});
 		// «+ مورد جديد» stays at the end of the list whatever is typed.
-		RestoFloor.always_show(d.fields_dict.supplier.awesomplete, NEW);
+		RestoFloor.always_show(d.fields_dict.supplier.awesomplete, NEW, d.fields_dict.supplier.$input);
 		d.show();
 	}
 
@@ -2955,7 +2972,8 @@ class RestoFloor {
 		const sub = [esc(o.name)];
 		if (o.order_type === "Dine In") sub.push(__("{0} guests", [o.guests]));
 		if (o.opened_at) sub.push(__("for {0}", [dur(minutes_since(o.opened_at))]));
-		return `<strong>${head}${o.status === "Bill Requested" ? ` <span class="rf-tag t-bill">${__("Bill Requested")}</span>` : ""}</strong>
+		const state = this.order_state(o);
+		return `<strong>${head}${state ? ` <span class="rf-st dot s-${state[0]}">${state[1]}</span>` : ""}</strong>
 			<small>${sub.join(" · ")}</small>`;
 	}
 
@@ -3300,7 +3318,7 @@ class RestoFloor {
 					<div class="rf-chead"><b>${__("Order", null, "Resto")}</b><span class="rf-ccount"></span><span class="rf-spacer"></span>
 						<button class="rf-btn rf-sm" data-act="note">${__("Note")}</button>
 						${o.staff_meal ? `<button class="rf-btn rf-sm" data-act="staff_item">${__("Free Ingredient")}</button>` : `<button class="rf-btn rf-sm" data-act="discount">${__("Discount")}</button>`}
-						${this.can_cancel() ? `<button class="rf-btn rf-sm rf-btn-cancel" data-act="cancel">${__("Cancel Order")}</button>` : ""}
+						${this.can_cancel() ? `<button class="rf-btn rf-sm rf-btn-danger" data-act="cancel">${__("Cancel Order")}</button>` : ""}
 						<button class="rf-ib rf-sm" data-act="more" title="${__("More")}" aria-label="${__("More")}">${ICON.more}</button></div>
 					<div class="rf-kslot"></div>
 					<div class="rf-lines"></div>
@@ -3308,7 +3326,7 @@ class RestoFloor {
 						${o.staff_meal ? (this.floor.roles.cashier || this.floor.roles.manager ? `<button class="rf-btn rf-btn-p rf-xl" data-act="staff_post">${ICON.send}<span>${__("Send and Post")}</span></button>` : `<small class="rf-muted">${__("Only a cashier or a manager makes a staff meal")}</small>`) : `
 						<button class="rf-btn rf-lg rf-fire" data-act="fire" style="display:none"></button>
 						<div class="rf-c2">
-							<button class="rf-btn rf-btn-d rf-lg" data-act="send">${ICON.send}<span class="rf-send-t"></span></button>
+							<button class="rf-btn rf-btn-d rf-lg rf-two" data-act="send">${ICON.send}<span class="rf-send-t"></span></button>
 							<button class="rf-btn rf-lg" data-act="bill">${ICON.print}<span>${__("Print Bill")}</span></button>
 						</div>
 						${this.floor.roles.cashier || this.floor.roles.manager ? `<button class="rf-btn rf-btn-p rf-xl rf-pay-b" data-act="pay"></button>` : ""}`}
@@ -3427,7 +3445,7 @@ class RestoFloor {
 		});
 		this.$order.find(".rf-item").each((_, el) => {
 			const n = counts[$(el).attr("data-item")];
-			$(el).find(".rf-bdg").text(n ? fmt_qty(n) : "").toggle(!!n);
+			$(el).toggleClass("rf-item-in", !!n).find(".rf-bdg").text(n ? fmt_qty(n) : "").toggle(!!n);
 		});
 	}
 
@@ -3646,7 +3664,10 @@ class RestoFloor {
 			.prop("disabled", !unsent)
 			.toggleClass("rf-btn-d", !!unsent)
 			.toggleClass("rf-done", !unsent && sent);
-		this.$order.find(".rf-send-t").text(unsent ? `${__("Send to Kitchen")} (${unsent})` : sent ? `${__("Sent to Kitchen")} ✓` : __("Send to Kitchen"));
+		this.$order
+			.find(".rf-send-t")
+			.html(unsent ? `${__("Send to Kitchen")}<small>${__("Not sent: {0}", [unsent])}</small>` : sent ? `${__("Sent to Kitchen")} ✓` : __("Send to Kitchen"));
+		this.$order.find(".rf-pay-b").toggleClass("rf-btn-p", !unsent);
 		this.$order.find(".rf-fire").toggle(!!held).text(__("Fire Held Dishes ({0})", [held]));
 		this.$order.find(".rf-pay-b").text(`${__("Pay", null, "Resto")}${added || flt(o.invoiced_total) ? "" : ` · ${money(total)}`}`);
 		this.$order.find(".rf-onote").remove();
@@ -4310,12 +4331,23 @@ class RestoFloor {
 	// payment (D-291). The kitchen screen keeps all its own steps, and the last move wins.
 	// An Autocomplete option shown whatever is typed (D-334). Frappe's own filter reads `this`, so it
 	// is called on the list it belongs to.
-	static always_show(ac, value) {
+	// With the field given, the list opens on focus with every option, so another is one tap away;
+	// typing filters it again.
+	static always_show(ac, value, $input) {
 		if (!ac) return;
 		const filter = ac.filter;
 		ac.filter = function (item, input) {
-			return item.value === value || filter.call(this, item, input);
+			return item.value === value || ac._show_all || filter.call(this, item, input);
 		};
+		if (!$input || !$input.on) return;
+		ac.minChars = 0;
+		$input.on("focus", () => {
+			ac._show_all = true;
+			if (typeof ac.evaluate === "function") ac.evaluate();
+		});
+		$input.on("input", () => {
+			ac._show_all = false;
+		});
 	}
 
 	static KITCHEN_STATES = ["Sent", "In Progress", "Ready", "Served"];
@@ -5127,22 +5159,34 @@ class RestoFloor {
 
 	static css() {
 		return `
-		.rf-cbox { display:flex; flex-direction:column; gap:8px; margin-bottom:12px; }
-		.rf-cbox .control-label { margin:0; }
+		/* The customer picker (D-336): resto's tokens, inside the desk's dialog. */
+		.rf-cbox { display:flex; flex-direction:column; gap:10px; margin-bottom:12px; }
+		.rf-cbox .form-control { min-height:48px; border-radius:10px; font-size:15px; }
+		.rf-clabel { display:flex; flex-direction:column; gap:4px; margin:0; font-size:13px; font-weight:700; color:var(--rf-ink2); }
+		.rf-copt { font-weight:400; color:var(--rf-muted); }
+		.rf-cfind { display:flex; flex-direction:column; gap:6px; }
 		.rf-csearch { position:relative; }
-		.rf-csearch svg { position:absolute; inset-inline-start:10px; top:50%; transform:translateY(-50%); width:16px; height:16px; color:var(--text-muted); pointer-events:none; }
-		.rf-csearch input { padding-inline-start:34px; }
-		.rf-cfound { display:flex; flex-direction:column; gap:4px; }
-		.rf-cfound:empty { display:none; }
-		.rf-crow { display:flex; align-items:center; gap:8px; padding:6px 10px; border:1px solid var(--border-color); border-radius:8px; }
+		.rf-csearch svg { position:absolute; inset-inline-start:12px; top:50%; transform:translateY(-50%); width:16px; height:16px; color:var(--rf-muted); pointer-events:none; }
+		.rf-csearch input { padding-inline-start:36px; }
+		.rf-cfound { display:flex; flex-direction:column; border:1px solid var(--rf-line); border-radius:10px; overflow:hidden; }
+		.rf-cres { all:unset; box-sizing:border-box; display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:48px; padding:6px 12px;
+			background:var(--rf-card); color:var(--rf-ink); border-bottom:1px solid var(--rf-line); cursor:pointer; }
+		.rf-cres:last-child { border-bottom:0; }
+		button.rf-cres:hover { background:var(--rf-soft); }
+		.rf-cres:focus-visible { outline:2px solid var(--rs-focus); outline-offset:-2px; }
+		.rf-cres small { display:block; font-size:12px; color:var(--rf-muted); }
 		.rf-cinfo { flex:1; min-width:0; }
-		.rf-cpick { display:flex; align-items:center; gap:6px; padding:8px 10px; border-radius:8px; background:var(--green-50, #f0fff4); border:1px solid var(--green-200, #c6f6d5); }
-		.rf-cok { color:var(--green-700, #2f855a); font-weight:700; }
-		.rf-cnew { display:flex; flex-direction:column; gap:6px; padding:10px; border:1px dashed var(--border-color); border-radius:8px; }
-		.rf-cnew-title { font-weight:600; }
-		.rf-cnew-acts { display:flex; gap:6px; }
-		.rf-caddbtn { align-self:flex-start; }
-		.rf-cwhere { font-size:12px; color:var(--text-muted); display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+		.rf-cres-go { font-size:13px; font-weight:700; color:var(--rf-ink2); }
+		.rf-cres-add { background:var(--rf-soft); font-weight:700; }
+		.rf-cres-add small { display:inline; }
+		.rf-cnone { cursor:default; color:var(--rf-muted); font-size:13px; }
+		.rf-cpick { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 12px; border-radius:10px; background:var(--rf-acc-soft); color:var(--rf-acc-ink); }
+		.rf-cpick .rf-btn { background:var(--rf-card); }
+		.rf-cnew { display:flex; flex-direction:column; gap:8px; padding:12px; border:1px solid var(--rf-line); border-radius:10px; background:var(--rf-card); }
+		.rf-cnew-title { font-weight:700; }
+		.rf-cnew-acts { display:flex; gap:8px; }
+		.rf-cnew-acts .rf-btn-p { flex:1; }
+		.rf-cwhere { font-size:12px; color:var(--rf-muted); display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
 		.rf-pcwho { display:flex; flex-direction:column; min-width:0; }
 		.rf-pcwho small { color:var(--text-muted); }
 		.rf-cbadge { display:inline-block; padding:0 6px; border-radius:6px; font-size:11px; background:var(--gray-100, #f3f3f3); color:var(--text-muted); }
@@ -5242,10 +5286,11 @@ class RestoFloor {
 		.rf-main { display:flex; gap:20px; padding:0 20px 20px; align-items:flex-start; }
 		.rf-body { flex:1; min-width:0; display:flex; flex-direction:column; gap:16px; }
 		.rf-side { width:var(--rs-panel-side); flex-shrink:0; background:var(--rf-card); border:1px solid var(--rf-line); border-radius:var(--rs-radius-lg); overflow:hidden; }
-		.rf-sfilter { display:flex; gap:6px; padding:10px 12px; border-bottom:1px solid var(--rf-line); flex-wrap:wrap; }
-		.rf-sf { min-height:36px; padding:0 14px; border-radius:999px; border:1px solid var(--rf-line); background:var(--rf-card); color:var(--rf-ink2); font-weight:700; font-size:14px; cursor:pointer; }
+		.rf-sfilter { display:flex; gap:2px; margin:10px 12px; padding:3px; border-radius:999px; background:var(--rf-soft); border:1px solid var(--rf-line); }
+		.rf-sf { flex:1 1 auto; min-width:0; min-height:36px; padding:0 8px; border-radius:999px; border:0; background:transparent; color:var(--rf-ink2); font-weight:700; font-size:13px;
+			cursor:pointer; white-space:nowrap; display:inline-flex; align-items:center; justify-content:center; }
 		.rf-sf.on { background:var(--rf-dark); border-color:var(--rf-dark); color:var(--rf-on-dark); }
-		.rf-sf .rf-cnt { margin-inline-start:4px; height:20px; min-width:20px; }
+		.rf-sf .rf-cnt { margin-inline-start:4px; height:18px; min-width:18px; padding:0 5px; font-size:11px; background:var(--rf-card); }
 		.rf-sf.on .rf-cnt { background:var(--rf-card); color:var(--rf-ink); }
 		.rf-side-h { height:56px; display:flex; align-items:center; gap:8px; padding:0 16px; border-bottom:1px solid var(--rf-line); font-size:16px; }
 		.rf-side-l { display:flex; flex-direction:column; gap:8px; padding:8px; max-height:calc(100vh - 260px); overflow:auto; }
@@ -5258,6 +5303,8 @@ class RestoFloor {
 		.rf-tbl:hover, .rf-tbl:focus-visible { box-shadow:var(--rs-shadow-hover); transform:translateY(-1px); }
 		.rf-btn-cancel { color:var(--rf-red); border-color:var(--rf-red); }
 		.rf-btn-cancel:hover { background:var(--rf-red-soft); }
+		.rf-btn.rf-btn-danger { background:var(--rf-red); border-color:var(--rf-red); color:var(--rf-on-red); }
+		.rf-btn.rf-btn-danger:hover:not(:disabled) { background:var(--rf-red); box-shadow:var(--rs-shadow-hover); }
 		.rf-grid { display:grid; gap:12px; }
 		.rf-grid.locked .rf-tbl { opacity:.5; filter:grayscale(.6); }
 		.rf-tbl { position:relative; overflow:hidden; border-radius:var(--rs-radius-lg); border:1px solid var(--rf-line); padding:14px; padding-inline-start:20px; display:flex; flex-direction:column; gap:8px;
@@ -5390,12 +5437,14 @@ class RestoFloor {
 		.rf-sbox kbd { height:26px; padding:0 8px; border-radius:6px; background:var(--rf-soft); color:var(--rf-ink2); font-size:12px; font-weight:700; display:flex; align-items:center; box-shadow:none; }
 		.rf-scan { width:48px; height:48px; }
 		.rf-groups { display:flex; gap:8px; flex-wrap:wrap; flex-shrink:0; max-height:104px; overflow-y:auto; }
-		.rf-chip { min-height:44px; padding:0 14px; border-radius:999px; border:1px solid var(--rf-line); background:var(--rf-card); color:var(--rf-ink2); font-weight:700; font-size:14px;
+		.rf-chip { min-height:44px; font-family:inherit; padding:0 14px; border-radius:999px; border:1px solid var(--rf-line); background:var(--rf-card); color:var(--rf-ink2); font-weight:700; font-size:14px;
 			display:inline-flex; align-items:center; cursor:pointer; white-space:nowrap; }
-		.rf-chip.on { background:var(--rf-ink); border-color:var(--rf-ink); color:var(--rf-card); }
+		.rf-chip.on { background:var(--rf-acc); border-color:var(--rf-acc); color:var(--rf-on-acc); }
 		.rf-items { flex:1; min-height:0; overflow:auto; display:grid; grid-template-columns:repeat(auto-fill, minmax(150px, 1fr)); gap:12px; align-content:start; }
-		.rf-item { position:relative; border:1px solid var(--rf-line); background:var(--rf-card); border-radius:12px; padding:10px; display:flex; flex-direction:column; gap:8px;
-			cursor:pointer; text-align:start; color:var(--rf-ink); }
+		.rf-item { position:relative; border:1px solid var(--rf-line); background:var(--rf-card); border-radius:var(--rs-radius-lg); padding:10px; display:flex; flex-direction:column; gap:8px;
+			cursor:pointer; text-align:start; color:var(--rf-ink); transition:box-shadow .12s, border-color .12s; }
+		.rf-item:hover:not(:disabled) { box-shadow:var(--rs-shadow-hover); border-color:var(--rf-strong); }
+		.rf-item.rf-item-in { border-color:var(--rf-acc); box-shadow:inset 0 0 0 1px var(--rf-acc); }
 		.rf-item:active { transform:scale(.97); }
 		.rf-ck { border:1px solid var(--rf-line); border-radius:12px; padding:10px 12px; margin-bottom:12px; background:var(--rf-card); }
 		.rf-ck-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:6px; }
@@ -5406,8 +5455,8 @@ class RestoFloor {
 		.rf-ck-l[data-ck-link] { cursor:pointer; } .rf-ck-l[data-ck-link]:hover > span:last-child { text-decoration:underline; }
 		.rf-ck-l.ok { color:var(--rf-muted, #6b7280); }
 		.rf-ck-i { font-weight:800; width:12px; flex-shrink:0; } .rf-ck-l.ok .rf-ck-i { color:var(--rf-green, #16a34a); } .rf-ck-l.todo .rf-ck-i { color:var(--rf-amber, #d97706); }
-		.rf-item.rf-item-off { opacity:.45; cursor:not-allowed; filter:grayscale(1); }
-		.rf-item.rf-item-off:active { transform:none; } .rf-item-off .rf-irate { color:var(--rf-red); font-size:13px; }
+		.rf-item.rf-item-off { opacity:.5; cursor:not-allowed; filter:grayscale(1); box-shadow:none; }
+		.rf-item.rf-item-off:active { transform:none; } .rf-item-off .rf-irate { color:var(--rf-red-ink); font-size:13px; }
 		.rf-so-list { display:flex; flex-direction:column; gap:6px; max-height:55vh; overflow:auto; margin-top:8px; }
 		.rf-so-row { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 10px; border:1px solid var(--rf-line); border-radius:10px; }
 		.rf-so-row.off span { text-decoration:line-through; color:var(--rf-red); font-weight:700; }
@@ -5426,7 +5475,7 @@ class RestoFloor {
 		.rf-lines { flex:1; min-height:0; overflow:auto; }
 		.rf-ln { display:flex; flex-direction:column; gap:6px; padding:8px 14px; border-bottom:1px solid var(--rf-line2); }
 		.rf-ln.fresh { background:var(--rf-acc-tint); }
-		.rf-ln.void { opacity:.5; } .rf-ln.void .rf-lnm b, .rf-ln.void .rf-lamt { text-decoration:line-through; }
+		.rf-ln.void { background:var(--rf-red-soft); } .rf-ln.void .rf-lnm b, .rf-ln.void .rf-lamt { text-decoration:line-through; color:var(--rf-red-ink); }
 		.rf-ln.pending { opacity:.75; }
 		.rf-ln1, .rf-ln2 { display:flex; align-items:center; gap:8px; }
 		.rf-ln1 { align-items:flex-start; }
@@ -5436,7 +5485,7 @@ class RestoFloor {
 		.rf-tag { height:24px; padding:0 8px; border-radius:999px; font-size:12px; font-weight:700; display:inline-flex; align-items:center; gap:4px; white-space:nowrap;
 			background:var(--rf-blue-soft); color:var(--rf-blue-ink); }
 		.rf-tag svg { width:12px; height:12px; }
-		.rf-tag.t-new { background:var(--rf-acc-soft); color:var(--rf-acc-ink); }
+		.rf-tag.t-new { background:var(--rf-amber-soft); color:var(--rf-amber-ink); }
 		.rf-tag.t-saving { background:var(--rf-soft); color:var(--rf-ink2); } .rf-tag.t-saving svg { animation:rf-spin 1s linear infinite; }
 		.rf-tag.t-Ready, .rf-tag.t-Served { background:var(--rf-green-soft); color:var(--rf-green-ink); }
 		.rf-tag.t-Void { background:var(--rf-red-soft); color:var(--rf-red-ink); }
@@ -5456,10 +5505,13 @@ class RestoFloor {
 		.rf-cfoot { flex-shrink:0; border-top:1px solid var(--rf-line); padding:12px 14px; display:flex; flex-direction:column; gap:10px; }
 		.rf-totals { display:flex; flex-direction:column; gap:4px; font-size:14px; color:var(--rf-ink2); }
 		.rf-trow { display:flex; }
-		.rf-grand { display:flex; align-items:baseline; padding:10px 12px; border-radius:12px; background:var(--rf-bg); color:var(--rf-ink); margin-top:4px; font-size:16px; }
+		.rf-grand { display:flex; align-items:baseline; padding:10px 12px; border-radius:12px; background:var(--rf-soft); color:var(--rf-ink); margin-top:4px; font-size:16px; }
 		.rf-gv { font-size:26px; }
 		.rf-cbtns { display:flex; flex-direction:column; gap:8px; }
 		.rf-c2 { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:8px; }
+		.rf-two .rf-send-t { display:flex; flex-direction:column; align-items:flex-start; line-height:1.25; }
+		.rf-two .rf-send-t small { font-size:12px; font-weight:400; opacity:.85; }
+		.rf-ohead .rf-otitle strong { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 		@media (max-width: 1100px) {
 			.rf-cart { width:360px; } .rf-side { width:280px; } .rf-hide-sm { display:none !important; }
 			.rf-items { grid-template-columns:repeat(auto-fill, minmax(130px, 1fr)); }

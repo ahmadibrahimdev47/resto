@@ -2407,3 +2407,8 @@
 "{0} in all halls","{0} في كل الصالات",""
 "No running orders.","لا توجد طلبات جارية.",""
 "Open","فتح","Resto Running Order"
+"Name or phone","الاسم أو رقم الهاتف",""
+"(optional)","(اختياري)",""
+"Walk-in Customer","عميل نقدي","Resto Customer"
+"Current: {0}","الحالي: {0}","Resto Customer"
+"Not found?","لم تجد العميل؟","Resto Customer"
