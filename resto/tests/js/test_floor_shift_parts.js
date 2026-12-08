@@ -129,13 +129,15 @@ test("the shift summary now: opening and expected, no count and no difference (D
 test("the shift screen sums the drawer's cash methods and lists the other sources apart", () => {
 	const t = load(() => "ok");
 	const PETTY = { ...CASH, mode_of_payment: "Petty Cash", opening_amount: 100, sales_amount: 0, expenses_amount: 0, purchases_amount: 0, expected_amount: 100 };
-	const html = t.floor.shift_sum_html({ summary: { outstanding: 330 }, cash_modes: ["Cash", "Petty Cash"], rows: [CASH, PETTY, CARD] });
+	const html = t.floor.shift_sum_html({ summary: { outstanding: 330 }, cash_modes: ["Cash", "Petty Cash"], rows: [CASH, PETTY, CARD, { ...CARD, mode_of_payment: "Wallet", sales_amount: 0, expected_amount: 0 }] });
 	const big = html.split('class="rf-shp-big"')[1].split("</div>")[0];
 	assert.ok(big.endsWith(">925"), big);
 	const parts = [...html.split('class="rf-shp-parts"')[1].matchAll(/<span>([^<]*)<\/span><span class="rf-amt">([^<]*)<\/span>/g)].map((m) => [m[1], m[2]]);
 	assert.deepEqual(parts[0], ["Opening (starting change)", "+600"]);
+	assert.deepEqual(parts[1], ["Cash Sales", "+405"]);
 	assert.deepEqual(parts[parts.length - 1], ["= Expected", "925"]);
 	const tiles = [...html.matchAll(/<div class="rf-shp-src"><div>([^<]*)<\/div><div class="rs-num">([^<]*)<\/div>/g)].map((m) => [m[1], m[2]]);
+	// An empty source is left out.
 	assert.deepEqual(tiles, [["InstaPay", "100"], ["On Account", "330"]]);
 	t.done();
 });

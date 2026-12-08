@@ -202,10 +202,11 @@ function net_caption(s) {
 
 // How a payment method's expected amount is made (D-236), from the parts the server worked out:
 // opening and sales always, the others when there are any, then the expected amount.
-function expected_parts(p) {
+// drawer: the drawer's cash methods together (the shift screen, D-342): «cash sales».
+function expected_parts(p, drawer = false) {
 	const parts = [
 		[__("Opening (starting change)"), flt(p.opening_amount), 1],
-		[__("Sales paid with this method"), flt(p.sales_amount), 1],
+		[drawer ? __("Cash Sales", null, "Resto Shift") : __("Sales paid with this method"), flt(p.sales_amount), 1],
 		[__("Debts collected"), flt(p.debts_amount), 1],
 		[__("Drawer Running Expenses"), flt(p.expenses_amount), -1],
 		[__("Drawer Stock Purchases"), flt(p.purchases_amount), -1],
@@ -2033,8 +2034,8 @@ class RestoFloor {
 		const group = (title, list) =>
 			list.length ? `<div class="rf-shp-g"><h3>${title}</h3><div class="rf-shp-btns">${list.map((a) => btn(a)).join("")}</div></div>` : "";
 		const start = sm && sm.period_start;
-		const mins = start ? Math.max(0, Math.round(moment().diff(moment(start), "minutes"))) : null;
-		const since = mins === null ? "" : __("{0} h {1} min", [Math.floor(mins / 60), mins % 60]);
+		// Days and hours past a day, as the floor's own shift chip (D-342).
+		const since = start ? dur(minutes_since(start)) : "";
 		const head = `<div class="rf-shp-head">
 			<span class="rf-st s-ready dot">${since ? __("Shift open · for {0}", [since], "Resto Shift") : __("Shift open", null, "Resto Shift")}</span>
 			<span class="rf-shp-who">${__("Cashier: {0}", [esc(f.user_name || "")], "Resto Shift")}</span></div>`;
@@ -2080,11 +2081,15 @@ class RestoFloor {
 		keys.forEach((k) => (p[k] = drawer.reduce((a, r) => a + flt(r[k]), 0)));
 		const tile = (label, value) => `<div class="rf-shp-src"><div>${label}</div><div class="rs-num">${value}</div></div>`;
 		const out = flt((sm.summary || {}).outstanding);
-		const srcs = [...others.map((r) => tile(esc(__(r.mode_of_payment)), money(r.expected_amount))), out > 0.005 ? tile(__("On Account"), money(out)) : ""].join("");
+		// A source with nothing in it is left out, as «on account» is.
+		const srcs = [
+			...others.filter((r) => Math.abs(flt(r.expected_amount)) >= 0.005).map((r) => tile(esc(__(r.mode_of_payment)), money(r.expected_amount))),
+			out > 0.005 ? tile(__("On Account"), money(out)) : "",
+		].join("");
 		return `<section class="rf-shp-sum" aria-label="${__("Shift Summary", null, "Resto Shift")}">
 			${drawer.length ? `<div class="rf-shp-big">${title}<div class="rs-num">${money(p.expected_amount)}</div>
 				<small>${__("Counted when the shift is closed", null, "Resto Shift")}</small></div>
-				<div class="rf-shp-parts">${expected_parts(p)}</div>` : title}
+				<div class="rf-shp-parts">${expected_parts(p, true)}</div>` : title}
 			${sm.open_orders ? `<p class="rf-shp-note">${__("{0} orders are still open: not in these figures until they are paid.", [sm.open_orders])}</p>` : ""}
 			${srcs ? `<div class="rf-shp-srcs">${srcs}</div>` : ""}</section>`;
 	}
