@@ -291,6 +291,19 @@ class TestPackaging(IntegrationTestCase):
 		self.assertIn("Pack Short", str(e.exception))
 		self.assertEqual(frappe.db.count("Sales Invoice", {"resto_order": order}), count)
 
+	def test_a_short_part_held_in_another_store_asks_for_a_transfer(self):
+		# D-343: the main store holds it, so the message names it and asks for a transfer.
+		fx.item("DISH-BOXMAIN", stock=0, group="Resto Food")
+		fx.price("DISH-BOXMAIN", 20)
+		dish("DISH-BOXMAIN", [("PACK-SHORT", 1)], [])
+		frappe.db.set_value("Item", "PACK-SHORT", "allow_negative_stock", 0)
+		self.assertLess(fx.bin_qty("PACK-SHORT"), 1)
+		fx.receive(fx.MAIN, [("PACK-SHORT", 5, 1)])
+		order = self.order("Takeaway", ("DISH-BOXMAIN", 1))
+		warning = floor.get_bill(order)["stock_warning"] or ""
+		self.assertIn("Pack Short", warning)
+		self.assertIn(fx.MAIN, warning)
+
 	def test_a_dish_with_its_parts_in_stock_has_no_warning(self):
 		order = self.order("Takeaway", ("DISH-BOXED", 1))
 		self.assertIsNone(floor.get_bill(order)["stock_warning"])

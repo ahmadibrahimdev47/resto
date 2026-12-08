@@ -229,16 +229,44 @@ def check_stock(si, throw=True):
 			continue
 		have = flt(frappe.db.get_value("Bin", {"item_code": item, "warehouse": warehouse}, "actual_qty"))
 		if have + EPS < qty:
-			message = _("Not enough {0} in {1} for this bill: {2} needed, {3} in stock. Receive it into stock first; nothing was billed.").format(
-				frappe.bold(frappe.get_cached_value("Item", item, "item_name") or item),
-				frappe.bold(warehouse),
-				frappe.format(qty, "Float"),
-				frappe.format(have, "Float"),
-			)
+			name = frappe.bold(frappe.get_cached_value("Item", item, "item_name") or item)
+			other = _stock_elsewhere(item, warehouse, si.get("company"))
+			if other:
+				# Another store of the company holds it (D-343): a transfer, not a purchase, is due.
+				message = _("Not enough {0} in {1} for this bill: {2} needed, {3} in stock. {4} holds {5}: transfer it to {1} first; nothing was billed.").format(
+					name,
+					frappe.bold(warehouse),
+					frappe.format(qty, "Float"),
+					frappe.format(have, "Float"),
+					frappe.bold(other.warehouse),
+					frappe.format(other.actual_qty, "Float"),
+				)
+			else:
+				message = _("Not enough {0} in {1} for this bill: {2} needed, {3} in stock. Receive it into stock first; nothing was billed.").format(
+					name,
+					frappe.bold(warehouse),
+					frappe.format(qty, "Float"),
+					frappe.format(have, "Float"),
+				)
 			if throw:
 				frappe.throw(message)
 			return message
 	return None
+
+
+def _stock_elsewhere(item, warehouse, company):
+	"""The company's other warehouse holding the most of the item, or None."""
+	if not company:
+		return None
+	rows = frappe.db.sql(
+		"""select b.warehouse, b.actual_qty from `tabBin` b join `tabWarehouse` w on w.name = b.warehouse
+		where b.item_code = %s and b.warehouse != %s and w.company = %s and w.is_group = 0 and w.disabled = 0
+			and b.actual_qty > 0
+		order by b.actual_qty desc limit 1""",
+		(item, warehouse, company),
+		as_dict=True,
+	)
+	return rows[0] if rows else None
 
 
 def _bundle_parts(row):
