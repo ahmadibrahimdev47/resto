@@ -2008,19 +2008,85 @@ class RestoFloor {
 		if (act === "debt") return this.collect_debt();
 		const s = this.floor.shift || {};
 		if (!s.shift) return this.open_shift();
-		// «قبل إغلاق الوردية» (D-326) on top of the shift's menu; the menu opens without it if it fails.
-		const ck = await frappe.xcall("resto.resto.shift.close_checklist").catch(() => null);
-		this.menu_dialog(__("Shift", null, "Resto"), {
-			cols: [
-				[
-					...this.shift_actions(),
-					this.drop_action(),
-					[__("Close Shift"), () => this.close_shift(), "", SM("Count the drawer, close the shift and print its report.")],
-				],
-			],
-			head: ck ? this.checklist_html(ck) : "",
-			bind: ck ? ($w, d) => this.bind_checklist($w, d) : null,
+		// «قبل إغلاق الوردية» (D-326) and the drawer's figures so far (D-262); the screen opens
+		// without either if it fails.
+		const [ck, sm] = await Promise.all([
+			frappe.xcall("resto.resto.shift.close_checklist").catch(() => null),
+			frappe.xcall("resto.resto.shift.shift_summary").catch(() => null),
+		]);
+		this.shift_panel(ck, sm);
+	}
+
+	// The shift and drawer screen (D-342): what the drawer should hold now on one side; the money
+	// going out and coming in, each button saying what it does, then the checklist and the close.
+	shift_panel(ck, sm) {
+		const f = this.floor;
+		const d = new frappe.ui.Dialog({ title: __("Shift and Drawer", null, "Resto Shift"), size: "extra-large", fields: [{ fieldname: "html", fieldtype: "HTML" }] });
+		d.$wrapper.on("hidden.bs.modal", () => setTimeout(() => d.$wrapper.remove(), 0));
+		d.$wrapper.find(".modal-content").addClass("rs");
+		const g = this.drawer_groups();
+		const acts = [];
+		const btn = (a, cls = "") => {
+			acts.push(a);
+			return `<button class="rf-act ${cls}" data-act="${acts.length - 1}"><b>${a[0]}</b>${a[3] ? `<span>${esc(a[3])}</span>` : ""}</button>`;
+		};
+		const group = (title, list) =>
+			list.length ? `<div class="rf-shp-g"><h3>${title}</h3><div class="rf-shp-btns">${list.map((a) => btn(a)).join("")}</div></div>` : "";
+		const start = sm && sm.period_start;
+		const mins = start ? Math.max(0, Math.round(moment().diff(moment(start), "minutes"))) : null;
+		const since = mins === null ? "" : __("{0} h {1} min", [Math.floor(mins / 60), mins % 60]);
+		const head = `<div class="rf-shp-head">
+			<span class="rf-st s-ready dot">${since ? __("Shift open · for {0}", [since], "Resto Shift") : __("Shift open", null, "Resto Shift")}</span>
+			<span class="rf-shp-who">${__("Cashier: {0}", [esc(f.user_name || "")], "Resto Shift")}</span></div>`;
+		const close = btn([__("Close Shift"), () => this.close_shift()], "rf-act-close");
+		const foot = `<div class="rf-shp-foot"><span>${__("You count the drawer and each payment source; the difference is recorded by itself.", null, "Resto Shift")}</span>
+			<button class="rf-btn" data-summary>${__("Shift Summary Now")}</button>${close}</div>`;
+		const body = `<section class="rf-shp-acts" aria-label="${__("Drawer Moves", null, "Resto Shift")}">
+			${group(__("Money Out", null, "Resto Shift"), g.out)}
+			${group(__("Money In", null, "Resto Shift"), g.in)}
+			${group(__("No Money Moves", null, "Resto Shift"), g.other)}
+			${ck ? this.checklist_html(ck) : ""}</section>`;
+		const sum = this.shift_sum_html(sm);
+		d.fields_dict.html.$wrapper.html(`<div class="rf-root rf-mdlg rf-shp">${head}
+			<div class="rf-shp-grid ${sum ? "" : "one"}">${sum}${body}</div>${foot}</div>`);
+		const $w = d.fields_dict.html.$wrapper;
+		if (ck) this.bind_checklist($w, d);
+		$w.find("[data-act]").on("click", (e) => {
+			d.hide();
+			acts[cint($(e.currentTarget).attr("data-act"))][1]();
 		});
+		$w.find("[data-summary]").on("click", () => {
+			d.hide();
+			this.shift_summary();
+		});
+		d.show();
+	}
+
+	// What the drawer should hold now (its cash methods together), how it got there, and what each
+	// other source and «on account» hold. Counting blind, the cashier sees no amount (D-262).
+	shift_sum_html(sm) {
+		if (!sm) return "";
+		const title = `<h3>${__("Expected in the Drawer Now", null, "Resto Shift")}</h3>`;
+		if (sm.blind || !sm.summary) {
+			return `<section class="rf-shp-sum" aria-label="${__("Shift Summary", null, "Resto Shift")}">${title}
+				<p class="rf-shp-note">${__("Counting blind: the amounts each payment method should hold are shown to the manager only.")}</p></section>`;
+		}
+		const cash = new Set(sm.cash_modes || []);
+		const rows = sm.rows || [];
+		const drawer = rows.filter((r) => cash.has(r.mode_of_payment));
+		const others = rows.filter((r) => !cash.has(r.mode_of_payment));
+		const keys = ["opening_amount", "sales_amount", "debts_amount", "expenses_amount", "purchases_amount", "advances_amount", "cash_in_amount", "drops_amount", "refunds_amount", "expected_amount"];
+		const p = {};
+		keys.forEach((k) => (p[k] = drawer.reduce((a, r) => a + flt(r[k]), 0)));
+		const tile = (label, value) => `<div class="rf-shp-src"><div>${label}</div><div class="rs-num">${value}</div></div>`;
+		const out = flt((sm.summary || {}).outstanding);
+		const srcs = [...others.map((r) => tile(esc(__(r.mode_of_payment)), money(r.expected_amount))), out > 0.005 ? tile(__("On Account"), money(out)) : ""].join("");
+		return `<section class="rf-shp-sum" aria-label="${__("Shift Summary", null, "Resto Shift")}">
+			${drawer.length ? `<div class="rf-shp-big">${title}<div class="rs-num">${money(p.expected_amount)}</div>
+				<small>${__("Counted when the shift is closed", null, "Resto Shift")}</small></div>
+				<div class="rf-shp-parts">${expected_parts(p)}</div>` : title}
+			${sm.open_orders ? `<p class="rf-shp-note">${__("{0} orders are still open: not in these figures until they are paid.", [sm.open_orders])}</p>` : ""}
+			${srcs ? `<div class="rf-shp-srcs">${srcs}</div>` : ""}</section>`;
 	}
 
 	// What to look at before closing the shift (D-326): ✓ done, ! to look at, each opening where it is.
@@ -2063,21 +2129,31 @@ class RestoFloor {
 	}
 
 	// The shift's money buttons (D-310): each says what it does and which balance it moves.
-	shift_actions() {
-		const acts = [
-			[__("Staff Meal", null, "Resto"), () => this.new_staff_meal(), "", SM("A meal for a worker: taken from the stock at cost; no money moves.")],
-			[SM("Collect from a Customer"), () => this.collect_debt(), "", SM("A customer pays what is left on a bill on account; it goes into the place you choose.")],
-			[SM("Expense"), () => this.drawer_expense(), "", SM("Something that is not stock (gas, repairs and the like); taken from the source you choose.")],
+	// Grouped by where the money goes (D-342): out of the drawer, into it, or none at all. The
+	// withdrawal to the safe is in «out» here; the user menu adds it apart (it works after a close).
+	drawer_groups() {
+		const out = [
 			[SM("Buy Goods"), () => this.cash_purchase(), "", SM("Adds the items to the stock; paid from the source you choose.")],
+			[SM("Expense"), () => this.drawer_expense(), "", SM("Something that is not stock (gas, repairs and the like); taken from the source you choose.")],
 		];
 		if (this.floor.asset_purchase) {
-			acts.push([SM("Buy an Asset or Equipment"), () => this.asset_purchase(), "", SM("Added to an asset account (devices, furniture), not to the stock; paid from the source you choose.")]);
+			out.push([SM("Buy an Asset or Equipment"), () => this.asset_purchase(), "", SM("Added to an asset account (devices, furniture), not to the stock; paid from the source you choose.")]);
 		}
-		acts.push(
-			[SM("Staff Advance"), () => this.staff_advance(), "", SM("Owed by the worker until it is taken off their salary; paid from the source you choose.")],
-			[SM("Deposit from the Main Safe"), () => this.cash_in(), "", SM("Money brought into the drawer from the main safe (or another source, or an advance paid back): the drawer's balance goes up.")]
-		);
-		return acts;
+		out.push([SM("Staff Advance"), () => this.staff_advance(), "", SM("Owed by the worker until it is taken off their salary; paid from the source you choose.")], this.drop_action());
+		return {
+			out,
+			in: [
+				[SM("Deposit from the Main Safe"), () => this.cash_in(), "", SM("Money brought into the drawer from the main safe (or another source, or an advance paid back): the drawer's balance goes up.")],
+				[SM("Collect from a Customer"), () => this.collect_debt(), "", SM("A customer pays what is left on a bill on account; it goes into the place you choose.")],
+			],
+			other: [[__("Staff Meal", null, "Resto"), () => this.new_staff_meal(), "", SM("A meal for a worker: taken from the stock at cost; no money moves.")]],
+		};
+	}
+
+	// The same buttons for the user menu, without the withdrawal (it adds that one itself).
+	shift_actions() {
+		const g = this.drawer_groups();
+		return [...g.out.slice(0, -1), ...g.in, ...g.other];
 	}
 
 	drop_action() {
@@ -5501,6 +5577,36 @@ class RestoFloor {
 		.rf-ck-l[data-ck-link] { cursor:pointer; } .rf-ck-l[data-ck-link]:hover > span:last-child { text-decoration:underline; }
 		.rf-ck-l.ok { color:var(--rf-muted, #6b7280); }
 		.rf-ck-i { font-weight:800; width:12px; flex-shrink:0; } .rf-ck-l.ok .rf-ck-i { color:var(--rf-green, #16a34a); } .rf-ck-l.todo .rf-ck-i { color:var(--rf-amber, #d97706); }
+		.rf-shp { display:flex; flex-direction:column; gap:12px; }
+		.rf-shp h3 { font-size:15px; font-weight:800; margin:0 0 8px; color:var(--rf-ink); }
+		.rf-shp-head { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; }
+		.rf-shp-who { margin-inline-start:auto; color:var(--rf-muted); font-size:14px; }
+		.rf-shp-grid { display:grid; grid-template-columns:minmax(280px, 2fr) 3fr; gap:16px; align-items:start; }
+		.rf-shp-grid.one { grid-template-columns:1fr; }
+		.rf-shp-sum { border:1px solid var(--rf-line); border-radius:var(--rs-radius-lg); background:var(--rf-card); padding:16px; display:flex; flex-direction:column; gap:12px; }
+		.rf-shp-big { display:flex; flex-direction:column; gap:2px; }
+		.rf-shp-big h3 { margin:0; font-size:14px; color:var(--rf-muted); font-weight:700; }
+		.rf-shp-big .rs-num { font-size:32px; font-weight:800; line-height:1.2; color:var(--rf-ink); }
+		.rf-shp-big small { color:var(--rf-muted); font-size:12px; }
+		.rf-shp-parts .rf-xline { font-size:14px; padding:4px 0; min-width:0; color:var(--rf-ink2); }
+		.rf-shp-parts .rf-xline.rf-xtotal { font-weight:800; color:var(--rf-ink); border-top-color:var(--rf-strong); padding-top:6px; }
+		.rf-shp-srcs { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:8px; }
+		.rf-shp-src { background:var(--rf-soft); border-radius:var(--rs-radius-md); padding:8px 10px; font-size:12px; color:var(--rf-muted); }
+		.rf-shp-src .rs-num { font-size:16px; font-weight:800; color:var(--rf-ink); }
+		.rf-shp-note { color:var(--rf-muted); font-size:13px; margin:0; }
+		.rf-shp-acts { display:flex; flex-direction:column; gap:16px; min-width:0; }
+		.rf-shp-btns { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:8px; }
+		.rf-act { display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:2px; min-height:72px; padding:12px 14px;
+			border-radius:var(--rs-radius-md); border:1px solid var(--rf-strong); background:var(--rf-card); color:var(--rf-ink); font:inherit; text-align:start; cursor:pointer; }
+		.rf-act:hover { background:var(--rf-soft); }
+		.rf-act b { font-size:15px; font-weight:800; }
+		.rf-act span { font-size:12px; color:var(--rf-muted); line-height:1.4; white-space:normal; }
+		.rf-shp .rf-ck { margin-bottom:0; }
+		.rf-shp-foot { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; border-top:1px solid var(--rf-line); padding-top:12px; }
+		.rf-shp-foot > span { flex:1 1 240px; color:var(--rf-muted); font-size:13px; }
+		.rf-act.rf-act-close { min-height:48px; padding:0 24px; align-items:center; background:var(--rf-dark); color:var(--rf-on-dark); border-color:var(--rf-dark); }
+		.rf-act.rf-act-close:hover { background:var(--rf-dark); filter:brightness(1.15); }
+		@media (max-width: 820px) { .rf-shp-grid { grid-template-columns:1fr; } .rf-shp-foot > .rf-btn, .rf-shp-foot > .rf-act { flex:1 1 auto; } }
 		.rf-item.rf-item-off { opacity:.5; cursor:not-allowed; filter:grayscale(1); box-shadow:none; }
 		.rf-item.rf-item-off:active { transform:none; } .rf-item-off .rf-irate { color:var(--rf-red-ink); font-size:13px; }
 		.rf-so-list { display:flex; flex-direction:column; gap:6px; max-height:55vh; overflow:auto; margin-top:8px; }

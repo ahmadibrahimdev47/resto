@@ -152,6 +152,8 @@ class TestOpeningCheck(IntegrationTestCase):
 		cash = next(r for r in got["rows"] if r["mode_of_payment"] == "Cash")
 		self.assertIn("expected_amount", cash)
 		self.assertIn("summary", got)
+		# The shift screen's «expected in the drawer» sums the cash methods only (D-342).
+		self.assertIn("Cash", got["cash_modes"])
 		frappe.set_user("Administrator")
 		after = frappe.db.get_value("Resto Shift", doc.name, ["status", "modified"], as_dict=True)
 		self.assertEqual((after.status, after.modified), ("Open", before.modified))

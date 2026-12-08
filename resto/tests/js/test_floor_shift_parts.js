@@ -123,3 +123,28 @@ test("the shift summary now: opening and expected, no count and no difference (D
 	assert.ok(blind.includes("shown to the manager only"));
 	t.done();
 });
+
+// The shift screen (D-342): the drawer's cash methods together as «expected in the drawer», with
+// how it got there; the other sources and «on account» each in a tile.
+test("the shift screen sums the drawer's cash methods and lists the other sources apart", () => {
+	const t = load(() => "ok");
+	const PETTY = { ...CASH, mode_of_payment: "Petty Cash", opening_amount: 100, sales_amount: 0, expenses_amount: 0, purchases_amount: 0, expected_amount: 100 };
+	const html = t.floor.shift_sum_html({ summary: { outstanding: 330 }, cash_modes: ["Cash", "Petty Cash"], rows: [CASH, PETTY, CARD] });
+	const big = html.split('class="rf-shp-big"')[1].split("</div>")[0];
+	assert.ok(big.endsWith(">925"), big);
+	const parts = [...html.split('class="rf-shp-parts"')[1].matchAll(/<span>([^<]*)<\/span><span class="rf-amt">([^<]*)<\/span>/g)].map((m) => [m[1], m[2]]);
+	assert.deepEqual(parts[0], ["Opening (starting change)", "+600"]);
+	assert.deepEqual(parts[parts.length - 1], ["= Expected", "925"]);
+	const tiles = [...html.matchAll(/<div class="rf-shp-src"><div>([^<]*)<\/div><div class="rs-num">([^<]*)<\/div>/g)].map((m) => [m[1], m[2]]);
+	assert.deepEqual(tiles, [["InstaPay", "100"], ["On Account", "330"]]);
+	t.done();
+});
+
+test("the shift screen: counting blind shows no amount; no figures, no summary", () => {
+	const t = load(() => "ok");
+	const html = t.floor.shift_sum_html({ blind: true, rows: [{ mode_of_payment: "Cash" }] });
+	assert.ok(html.includes("Counting blind"));
+	assert.ok(!html.includes("rs-num"));
+	assert.equal(t.floor.shift_sum_html(null), "");
+	t.done();
+});

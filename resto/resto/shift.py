@@ -603,6 +603,8 @@ def shift_summary():
 	from resto.resto.doctype.resto_order.resto_order import ACTIVE
 
 	report["open_orders"] = frappe.db.count("Resto Order", {"status": ("in", ACTIVE), "pos_profile": shift.pos_profile})
+	# Which methods are the drawer's cash, for the shift screen's «expected in the drawer» (D-342).
+	report["cash_modes"] = _cash_modes(shift)
 	return report
 
 
