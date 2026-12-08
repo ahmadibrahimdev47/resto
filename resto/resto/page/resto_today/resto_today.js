@@ -23,13 +23,17 @@ class RestoToday {
 		this.page = page;
 		this.period = "shift";
 		page.add_inner_button(__("Refresh"), () => this.load());
+		// resto's look (D-345): the period on top, eight figures that each open their report, then what
+		// was collected, the floor now and «محتاج انتباهك»; every other figure below them.
+		$(page.wrapper).addClass("rs rt-page");
 		$(page.body).html(`<style>${RestoToday.css()}</style>
-			<div class="rt-periods" role="tablist">${RestoToday.PERIODS.map(
-				([v, l]) => `<button type="button" class="btn btn-default btn-sm rt-period" data-period="${v}">${frappe.utils.escape_html(l())}</button>`
-			).join("")}</div>
-			<div class="rt-dates text-muted"></div>
-			<div class="rt-note alert alert-warning" style="display:none"></div>
-			<div class="rt-att"></div>
+			<div class="rt-top"><div class="rt-dates"></div>
+				<div class="rt-periods" role="group" aria-label="${__("Period", null, "Resto Today")}">${RestoToday.PERIODS.map(
+					([v, l]) => `<button type="button" class="rt-period" data-period="${v}" aria-pressed="false">${frappe.utils.escape_html(l())}</button>`
+				).join("")}</div></div>
+			<div class="rt-note rs-banner rs-banner--warn" style="display:none"></div>
+			<div class="rt-kpis"></div>
+			<div class="rt-lower"><section class="rt-box rt-col"></section><section class="rt-box rt-now"></section><div class="rt-att"></div></div>
 			<div class="rt-body"></div>`);
 		this.$body = $(page.body).find(".rt-body");
 		this.$att = $(page.body).find(".rt-att");
@@ -52,8 +56,8 @@ class RestoToday {
 			this.period = $(e.currentTarget).data("period");
 			this.load();
 		});
-		$(page.body).on("click", ".rt-card[data-key]", (e) => this.open(this.links[$(e.currentTarget).data("key")]));
-		$(page.body).on("keydown", ".rt-card[data-key]", (e) => {
+		$(page.body).on("click", "[data-key]", (e) => this.open(this.links[$(e.currentTarget).data("key")]));
+		$(page.body).on("keydown", "[data-key]", (e) => {
 			if (e.key === "Enter" || e.key === " ") {
 				e.preventDefault();
 				this.open(this.links[$(e.currentTarget).data("key")]);
@@ -62,7 +66,7 @@ class RestoToday {
 	}
 
 	load() {
-		$(this.page.body).find(".rt-period").each((_, b) => $(b).toggleClass("btn-primary", $(b).data("period") === this.period));
+		$(this.page.body).find(".rt-period").each((_, b) => $(b).attr("aria-pressed", String($(b).data("period") === this.period)));
 		frappe.call({ method: "resto.resto.today.get_overview", args: { period: this.period } }).then((r) => this.render(r.message || {}));
 		this.load_attention();
 	}
@@ -146,18 +150,27 @@ class RestoToday {
 
 	render(d) {
 		this.links = {};
+		const esc = frappe.utils.escape_html;
 		const cur = (v) => format_currency(v, d.currency);
 		const card = (key, label, figure, text, tone) => {
 			if (!figure) return "";
 			this.links[key] = figure.link;
 			return `<div class="rt-card ${tone || ""}" data-key="${key}" role="link" tabindex="0">
-				<div class="rt-label">${frappe.utils.escape_html(label)}</div>
-				<div class="rt-value">${text}</div>
+				<div class="rt-label">${esc(label)}</div>
+				<div class="rt-value rs-num">${text}</div>
 			</div>`;
 		};
 		const group = (title, cards) => {
 			const body = cards.filter(Boolean).join("");
-			return body ? `<h5 class="rt-title">${frappe.utils.escape_html(title)}</h5><div class="rt-grid">${body}</div>` : "";
+			return body ? `<h5 class="rt-title">${esc(title)}</h5><div class="rt-grid">${body}</div>` : "";
+		};
+		// A figure that is off (null) shows nothing (D-345).
+		const kpi = (key, label, figure, value, foot, go, warn) => {
+			if (!figure) return "";
+			this.links[key] = figure.link;
+			return `<div class="rt-kpi ${warn ? "rt-kpi-warn" : ""}" data-key="${key}" role="link" tabindex="0">
+				<span class="rt-kpi-l">${esc(label)}</span><span class="rt-kpi-v rs-num">${value}</span>
+				<span class="rt-kpi-f"><span>${foot || ""}</span><span class="rt-kpi-go">${esc(go)} ←</span></span></div>`;
 		};
 		const range = d.from_date === d.to_date ? frappe.datetime.str_to_user(d.from_date) : `${frappe.datetime.str_to_user(d.from_date)} – ${frappe.datetime.str_to_user(d.to_date)}`;
 		$(this.page.body).find(".rt-dates").text(range);
@@ -170,23 +183,101 @@ class RestoToday {
 			.find(".rt-note")
 			.toggle(!!d.no_open_shift)
 			.text(__("No shift is open now: these are the figures of the day.", null, "Resto Today"));
-		$(this.page.body).find(".rt-period").each((_, b) => $(b).toggleClass("btn-primary", $(b).data("period") === (d.no_open_shift ? "today" : this.period)));
+		$(this.page.body).find(".rt-period").each((_, b) => $(b).attr("aria-pressed", String($(b).data("period") === (d.no_open_shift ? "today" : this.period))));
+		const details = __("Details", null, "Resto Today");
+		const bills = cint(d.bills && d.bills.value);
+		const voids = d.voided || d.discount ? { link: (d.voided || d.discount).link } : null;
+		const waste = d.waste_drafts;
+		$(this.page.body)
+			.find(".rt-kpis")
+			.html(
+				[
+					kpi("k_net", __("Net Sales"), d.net_sales, cur(d.net_sales.value), __("{0} invoices · {1} orders", [bills, cint(d.orders && d.orders.value)], "Resto Today"), details),
+					kpi("k_avg", __("Average Bill", null, "Resto Today"), d.bills, cur(bills ? flt(d.net_sales.value) / bills : 0), __("{0} invoices", [bills], "Resto Today"), details),
+					kpi(
+						"k_buy",
+						__("Purchases (before Taxes)"),
+						d.purchases,
+						cur(d.purchases.value),
+						flt(d.drawer_purchases && d.drawer_purchases.value) > 0.005 ? __("{0} of it from the drawer", [cur(d.drawer_purchases.value)], "Resto Today") : "",
+						details
+					),
+					kpi("k_food", __("Total Food Cost %"), d.food_cost, d.food_cost && `${flt(d.food_cost.value, 1)}%`, __("of sales", null, "Resto Today"), details),
+					kpi(
+						"k_drawer",
+						__("Cash in the Open Drawers", null, "Resto Today"),
+						d.drawer,
+						cur(d.drawer.value),
+						__("{0} open shifts", [cint(d.drawer.count)], "Resto Today"),
+						__("Shifts", null, "Resto Today")
+					),
+					kpi("k_safe", __("Main Safe", null, "Resto Today"), d.safe, d.safe && cur(d.safe.value), "", __("Accounts", null, "Resto Today")),
+					kpi(
+						"k_voids",
+						__("Voids and Discounts", null, "Resto Today"),
+						voids,
+						cur(flt(d.voided && d.voided.value) + flt(d.discount && d.discount.value)),
+						__("{0} voided items · discounts {1}", [cint(d.voided && d.voided.count), cur(d.discount ? d.discount.value : 0)], "Resto Today"),
+						__("Who and Why", null, "Resto Today"),
+						d.voided && d.voided.count
+					),
+					kpi(
+						"k_waste",
+						__("Waste Awaiting Your Approval", null, "Resto Today"),
+						waste,
+						waste && cint(waste.value),
+						waste && waste.value ? __("worth {0}", [cur(waste.amount)], "Resto Today") : "",
+						__("Approve", null, "Resto Today"),
+						waste && waste.value
+					),
+				].join("")
+			);
+		// What was collected, by payment source, with bars against the largest.
+		const pays = (d.payments || []).filter((p) => Math.abs(flt(p.value)) >= 0.005);
+		const top = Math.max(...pays.map((p) => flt(p.value)), 0.01);
+		$(this.page.body)
+			.find(".rt-col")
+			.toggle(!!d.collected)
+			.html(
+				d.collected
+					? `<div class="rt-box-h"><h3>${__("Collected by Payment Source", null, "Resto Today")}</h3>
+					<span class="rs-num rt-link" data-key="collected" role="link" tabindex="0">${cur(d.collected.value)}</span></div>
+				${
+					pays
+						.map((p, i) => {
+							this.links[`pay_${i}`] = p.link;
+							return `<div class="rt-src" data-key="pay_${i}" role="link" tabindex="0"><div class="rt-src-h"><span>${esc(__(p.mode))}</span><span class="rs-num">${cur(p.value)}</span></div>
+							<div class="rt-bar"><span style="width:${Math.max(2, Math.round((100 * flt(p.value)) / top))}%"></span></div></div>`;
+						})
+						.join("") || `<p class="rt-none">${__("Nothing collected yet", null, "Resto Today")}</p>`
+				}`
+					: ""
+			);
+		if (d.collected) this.links.collected = d.collected.link;
+		// The floor now.
+		const now = (key, label, figure, tone) => {
+			if (!figure) return "";
+			this.links[key] = figure.link;
+			return `<div class="rt-nrow ${tone || ""}" data-key="${key}" role="link" tabindex="0"><span>${esc(label)}</span><span class="rs-num">${cint(figure.value)}</span></div>`;
+		};
+		$(this.page.body)
+			.find(".rt-now")
+			.html(
+				`<div class="rt-box-h"><h3>${__("Now in the Restaurant", null, "Resto Today")}</h3></div>
+				${now("open_tables", __("Tables Taken", null, "Resto Today"), d.open_tables)}
+				${now("bill_requested", __("Bills Requested", null, "Resto Today"), d.bill_requested, d.bill_requested.value ? "warn" : "")}
+				${now("open_orders", __("Open Orders", null, "Resto Today"), d.open_orders)}
+				${now("short_items", __("Short Items"), d.short_items, d.short_items && d.short_items.value ? "alert" : "")}`
+			);
+		// Every other figure, as before.
 		this.$body.html(
 			[
 				group(__("Sales"), [
-					card("net_sales", __("Net Sales"), d.net_sales, cur(d.net_sales.value), "rt-main"),
 					card("orders", __("Orders", null, "Resto Daily Reports"), d.orders, d.orders.value),
 					card("bills", __("Bills"), d.bills, d.bills.value),
 					card("discount", __("Discounts"), d.discount, cur(d.discount.value)),
-					card("food_cost", __("Total Food Cost %"), d.food_cost, d.food_cost && `${flt(d.food_cost.value, 1)}%`),
-				]),
-				group(__("Collected", null, "Resto Today"), [
-					card("collected", __("Total Collected"), d.collected, cur(d.collected.value), "rt-main"),
-					...(d.payments || []).map((p, i) => card(`pay_${i}`, p.mode, p, cur(p.value))),
-					card("drawer", __("Cash in the Open Drawers", null, "Resto Today"), d.drawer, cur(d.drawer.value)),
 				]),
 				group(__("Money", null, "Resto Today"), [
-					card("safe", __("Main Safe", null, "Resto Today"), d.safe, d.safe && cur(d.safe.value)),
 					card("cash_and_bank", __("Cash and Bank", null, "Resto Main Accounts"), d.cash_and_bank, cur(d.cash_and_bank.value)),
 					card("supplier_dues", __("Supplier Dues", null, "Resto Main Accounts"), d.supplier_dues, cur(d.supplier_dues.value)),
 					card("stock_value", __("Stock Value", null, "Resto Today"), d.stock_value, d.stock_value && cur(d.stock_value.value)),
@@ -200,7 +291,6 @@ class RestoToday {
 					),
 				]),
 				group(__("Purchases and Expenses", null, "Resto Today"), [
-					card("purchases", __("Purchases (before Taxes)"), d.purchases, cur(d.purchases.value)),
 					card("drawer_purchases", __("Paid from the Drawer"), d.drawer_purchases, cur(d.drawer_purchases.value)),
 					card("expenses", __("Shift Expenses", null, "Resto Today"), d.expenses, cur(d.expenses.value)),
 				]),
@@ -209,21 +299,6 @@ class RestoToday {
 					card("voided", __("Voided Items"), d.voided, d.voided && `${cur(d.voided.value)} · ${d.voided.count}`, d.voided && d.voided.count ? "rt-warn" : ""),
 					card("cancelled_orders", __("Cancelled Orders"), d.cancelled_orders, d.cancelled_orders && d.cancelled_orders.value, d.cancelled_orders && d.cancelled_orders.value ? "rt-warn" : ""),
 					card("cancelled_bills", __("Cancelled Invoices"), d.cancelled_bills, d.cancelled_bills && d.cancelled_bills.value, d.cancelled_bills && d.cancelled_bills.value ? "rt-alert" : ""),
-					card("discount_review", __("Discounts"), d.discount, cur(d.discount.value)),
-				]),
-				group(__("Now", null, "Resto Today"), [
-					card("open_tables", __("Tables Taken", null, "Resto Today"), d.open_tables, d.open_tables.value),
-					card("open_orders", __("Open Orders", null, "Resto Today"), d.open_orders, d.open_orders.value),
-					card("bill_requested", __("Bills Requested", null, "Resto Today"), d.bill_requested, d.bill_requested.value, d.bill_requested.value ? "rt-warn" : ""),
-					card("short_items", __("Short Items"), d.short_items, d.short_items && d.short_items.value, d.short_items && d.short_items.value ? "rt-alert" : ""),
-					// Waste recorded by the kitchen, not approved yet (D-326).
-					card(
-						"waste_drafts",
-						__("Waste Awaiting Your Approval", null, "Resto Today"),
-						d.waste_drafts,
-						d.waste_drafts && (d.waste_drafts.value ? `${d.waste_drafts.value} · ${cur(d.waste_drafts.amount)}` : 0),
-						d.waste_drafts && d.waste_drafts.value ? "rt-warn" : ""
-					),
 				]),
 			].join("")
 		);
@@ -289,35 +364,70 @@ class RestoToday {
 
 	static css() {
 		return `
-			.rt-periods { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0 4px; }
-			.rt-dates { margin-bottom: 8px; }
-			.rt-title { margin: 18px 0 8px; color: var(--text-muted); font-weight: 600; }
+			.rt-page { background: var(--rs-bg); }
+			.rt-page .layout-main-section { background: transparent; }
+			.rt-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 8px 0 12px; }
+			.rt-dates { color: var(--rs-muted); font-size: 14px; font-weight: 700; }
+			.rt-periods { display: inline-flex; flex-wrap: wrap; padding: 3px; gap: 2px; border-radius: var(--rs-radius-pill); background: var(--rs-surface-2); border: 1px solid var(--rs-line); }
+			.rt-period { min-height: 40px; padding-inline: 16px; border-radius: var(--rs-radius-pill); border: 0; background: transparent; color: var(--rs-ink-2); font: inherit; font-weight: 700; cursor: pointer; }
+			.rt-period[aria-pressed="true"] { background: var(--rs-surface); color: var(--rs-ink); box-shadow: var(--rs-shadow-1), inset 0 0 0 1px var(--rs-saffron); }
+			.rt-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+			.rt-kpi { display: flex; flex-direction: column; gap: 4px; padding: 16px; border-radius: var(--rs-radius-lg); background: var(--rs-surface); border: 1px solid var(--rs-line); cursor: pointer; min-width: 0; }
+			.rt-kpi:hover, .rt-kpi:focus-visible { box-shadow: var(--rs-shadow-hover); }
+			.rt-kpi-l { font-size: 13px; font-weight: 700; color: var(--rs-muted); }
+			.rt-kpi-v { font-size: 28px; line-height: 36px; font-weight: 800; color: var(--rs-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+			.rt-kpi-f { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--rs-muted); }
+			.rt-kpi-go { font-weight: 700; color: var(--rs-ink-2); white-space: nowrap; }
+			.rt-kpi-warn { border-color: var(--rs-held); box-shadow: inset 0 0 0 1px var(--rs-held); }
+			.rt-kpi-warn .rt-kpi-v { color: var(--rs-held-ink); }
+			.rt-lower { display: grid; grid-template-columns: 1fr 1fr 1.4fr; gap: 12px; margin-top: 16px; align-items: start; }
+			.rt-box, .rt-att-box { background: var(--rs-surface); border: 1px solid var(--rs-line); border-radius: var(--rs-radius-lg); padding: 16px; min-width: 0; }
+			.rt-box:empty { display: none; }
+			.rt-box-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+			.rt-box h3, .rt-att-head h5 { margin: 0; font-size: 15px; font-weight: 800; color: var(--rs-ink); }
+			.rt-box-h .rs-num { font-weight: 800; }
+			.rt-link { cursor: pointer; }
+			.rt-src { padding: 6px 0; cursor: pointer; }
+			.rt-src-h { display: flex; justify-content: space-between; gap: 8px; font-size: 14px; margin-bottom: 4px; }
+			.rt-src-h .rs-num { font-weight: 700; }
+			.rt-bar { height: 10px; border-radius: var(--rs-radius-pill); background: var(--rs-surface-2); overflow: hidden; }
+			.rt-bar span { display: block; height: 100%; border-radius: var(--rs-radius-pill); background: var(--rs-busy); }
+			.rt-src:hover .rt-src-h span:first-child, .rt-nrow:hover span:first-child { text-decoration: underline; }
+			.rt-none { color: var(--rs-muted); margin: 0; }
+			.rt-nrow { display: flex; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--rs-line); font-size: 14px; cursor: pointer; }
+			.rt-nrow:last-child { border-bottom: 0; }
+			.rt-nrow .rs-num { font-weight: 800; font-size: 16px; }
+			.rt-nrow.warn .rs-num { color: var(--rs-held-ink); }
+			.rt-nrow.alert .rs-num { color: var(--rs-danger-ink); }
+			.rt-title { margin: 24px 0 8px; color: var(--rs-muted); font-size: 13px; font-weight: 800; }
 			.rt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 10px; }
-			.rt-card { background: var(--card-bg); border: 1px solid var(--border-color); border-radius: 10px; padding: 12px 14px; cursor: pointer; }
-			.rt-card:hover, .rt-card:focus { border-color: var(--primary); outline: none; }
-			.rt-label { color: var(--text-muted); font-size: var(--text-sm); }
-			.rt-value { font-size: 1.4rem; font-weight: 700; margin-top: 4px; }
-			.rt-main .rt-value { color: var(--primary); }
-			.rt-warn .rt-value { color: var(--orange-600, #c05621); }
-			.rt-alert .rt-value { color: var(--red-600, #c53030); }
-			.rt-att-box { background: var(--card-bg); border: 1px solid var(--orange-300, #f6ad55); box-shadow: inset 0 3px 0 var(--orange-400, #ed8936); border-radius: 12px; padding: 12px 16px; margin: 10px 0 4px; }
+			.rt-card { background: var(--rs-surface); border: 1px solid var(--rs-line); border-radius: var(--rs-radius-md); padding: 12px 14px; cursor: pointer; }
+			.rt-card:hover, .rt-card:focus-visible { box-shadow: var(--rs-shadow-hover); }
+			.rt-label { color: var(--rs-muted); font-size: 13px; font-weight: 700; }
+			.rt-value { font-size: 20px; font-weight: 800; margin-top: 4px; color: var(--rs-ink); text-align: start; }
+			.rt-warn .rt-value { color: var(--rs-held-ink); }
+			.rt-alert .rt-value { color: var(--rs-danger-ink); }
+			.rt-att:empty { display: none; }
+			.rt-att-box { border-color: var(--rs-held); box-shadow: inset 0 3px 0 var(--rs-held); }
 			.rt-att-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
-			.rt-att-head h5 { margin: 0; font-weight: 700; }
-			.rt-att-count { background: var(--orange-100, #feebc8); color: var(--orange-800, #9c4221); border-radius: 999px; padding: 0 10px; font-weight: 700; }
-			.rt-att-every { margin-inline-start: auto; color: var(--text-muted); font-size: var(--text-sm); }
-			.rt-att-row { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--border-color); cursor: pointer; }
+			.rt-att-count { background: var(--rs-held-soft); color: var(--rs-held-ink); border-radius: var(--rs-radius-pill); padding: 0 10px; font-weight: 800; }
+			.rt-att-every { margin-inline-start: auto; color: var(--rs-muted); font-size: 12px; }
+			.rt-att-row { display: flex; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--rs-line); cursor: pointer; font-size: 14px; }
 			.rt-att-row:last-child { border-bottom: 0; }
-			.rt-att-row:hover, .rt-att-row:focus { color: var(--primary); outline: none; }
-			.rt-att-time { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--orange-700, #c05621); white-space: nowrap; }
-			.rt-att-time.muted, .rt-reorder .muted { color: var(--text-muted); font-weight: 400; }
-			.rt-att-none { color: var(--green-700, #2f855a); padding: 6px 0; }
-			.rt-reorder { background: var(--orange-50, #fffaf0); border-radius: 10px; padding: 10px 12px; margin-top: 8px; }
+			.rt-att-row:hover > span:first-child { text-decoration: underline; }
+			.rt-att-time { font-variant-numeric: tabular-nums; font-weight: 800; color: var(--rs-held-ink); white-space: nowrap; }
+			.rt-att-time.muted, .rt-reorder .muted { color: var(--rs-muted); font-weight: 400; }
+			.rt-att-none { color: var(--rs-ready-ink); padding: 6px 0; }
+			.rt-reorder { background: var(--rs-held-soft); border-radius: var(--rs-radius-md); padding: 10px 12px; margin-top: 8px; color: var(--rs-ink); }
 			.rt-reorder-head { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
-			.rt-reorder-head b { color: var(--orange-800, #9c4221); cursor: pointer; }
-			.rt-reorder-head a { font-weight: 700; }
-			.rt-reorder-grid { display: grid; grid-template-columns: 1fr auto auto; gap: 2px 14px; font-size: var(--text-sm); cursor: pointer; }
+			.rt-reorder-head b { color: var(--rs-held-ink); cursor: pointer; }
+			.rt-reorder-head a { font-weight: 700; color: var(--rs-ink); }
+			.rt-reorder-grid { display: grid; grid-template-columns: 1fr auto auto; gap: 4px 14px; font-size: 13px; cursor: pointer; }
 			.rt-reorder-grid span:nth-child(3n + 2), .rt-reorder-grid span:nth-child(3n) { font-variant-numeric: tabular-nums; text-align: end; }
-			.rt-low { font-weight: 700; color: var(--red-600, #c53030); }
+			.rt-low { font-weight: 800; color: var(--rs-danger-ink); }
+			@media (max-width: 1200px) { .rt-lower { grid-template-columns: 1fr 1fr; } .rt-att { grid-column: 1 / -1; } }
+			@media (max-width: 991px) { .rt-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+			@media (max-width: 575px) { .rt-lower { grid-template-columns: 1fr; } .rt-kpi-v { font-size: 22px; line-height: 30px; } }
 		`;
 	}
 }
