@@ -55,7 +55,10 @@ class RestoKitchen {
 				this.refresh();
 			},
 		});
-		$(this.page.body).html(`<style>${RestoKitchen.css()}</style><div class="rk-prepout"></div><div class="rk-alerts"></div><div class="rk-soldout"></div><div class="rk-board"></div>`);
+		// resto's look (D-344): the tokens on the whole page, its header included; the sold-out strip
+		// at the foot of the board.
+		$(this.wrapper).addClass("rs rk-page");
+		$(this.page.body).html(`<style>${RestoKitchen.css()}</style><div class="rk-prepout"></div><div class="rk-alerts"></div><div class="rk-board"></div><div class="rk-soldout"></div>`);
 		this.$prepout = $(this.page.body).find(".rk-prepout");
 		// A prepared ingredient ran out (D-327): mark the dishes that use it, or not now.
 		this.$prepout.on("click", "[data-prep-show]", () => this.prep_out_show());
@@ -139,8 +142,13 @@ class RestoKitchen {
 	tick() {
 		this.$board.find("[data-since]").each((i, el) => {
 			const m = this.minutes($(el).attr("data-since"));
-			$(el).text(`${m}′`).closest(".rk-ticket").toggleClass("late", m >= this.late).toggleClass("warn", m >= this.late / 2 && m < this.late);
+			$(el).text(this.time_text(m)).closest(".rk-ticket").toggleClass("late", m >= this.late).toggleClass("warn", m >= this.late / 2 && m < this.late);
 		});
+	}
+
+	// A ticket's age: «late» once past the late minutes of Resto Settings.
+	time_text(m) {
+		return m >= this.late ? __("Late · {0} min", [m], "Resto Kitchen") : __("{0} min", [m]);
 	}
 
 	// The order's number of the day, the same on every ticket of the order and on its bill (D-221), and
@@ -163,16 +171,22 @@ class RestoKitchen {
 		this.$board.html(
 			this.tickets
 				.map((t) => {
-					const where = t.table ? __("Table {0}", [esc(t.table)], "Resto") : `${__(t.order_type, null, "Resto")} · ${esc(t.order || "")}`;
+					// The order's number says which order; its name only where there is no number.
+					const where = t.table
+						? __("Table {0}", [esc(t.table)], "Resto")
+						: t.order_no
+							? __(t.order_type, null, "Resto")
+							: `${__(t.order_type, null, "Resto")} · ${esc(t.order || "")}`;
 					const since = t.recalled_at || t.sent_at; // brought back: timed from then
 					const m = this.minutes(since);
 					const items = t.items
 						.map(
-							(d) => `<li class="${d.voided ? "rk-voided" : ""}"><b>${d.qty} × ${esc(d.item_name)}</b>${d.voided ? ` <span class="rk-vtag">${__("VOID")}</span>` : ""}
+							(d) => `<div class="rk-line ${d.voided ? "rk-voided" : ""}"><span class="rk-q rs-num">${d.qty}×</span><div class="rk-ld">
+							<span class="rk-iname">${esc(d.item_name)}</span>${d.voided ? ` <span class="rk-vtag">${__("VOID")}</span>` : ""}
 							${d.course ? `<span class="rk-course">${__(d.course)}</span>` : ""}
 							${d.modifiers_text ? `<div class="rk-mod">${esc(d.modifiers_text)}</div>` : ""}
 							${d.sides_text ? `<div class="rk-sides">${d.sides_html || esc(d.sides_text)}</div>` : ""}
-							${d.notes ? `<div class="rk-note">✎ ${esc(d.notes)}</div>` : ""}</li>`
+							${d.notes ? `<div class="rk-note">✎ ${esc(d.notes)}</div>` : ""}</div></div>`
 						)
 						.join("");
 					const isVoid = t.ticket_type === "Void";
@@ -185,17 +199,19 @@ class RestoKitchen {
 						: "";
 					const btn =
 						t.status === "Served"
-							? `<button class="btn btn-default btn-sm" data-s="Ready">${__("Recall")}</button>`
+							? `<button class="rk-btn" data-s="Ready">${__("Recall")}</button>`
 							: isVoid
-								? `<button class="btn btn-danger btn-sm" data-s="Served">${__("Seen", null, "Resto")}</button>`
-								: `<button class="btn btn-primary btn-sm" data-s="${next[t.status]}">${label[t.status]}</button>`;
+								? `<button class="rk-btn rk-btn-d" data-s="Served">${__("Seen", null, "Resto")}</button>`
+								: `<button class="rk-btn rk-btn-p" data-s="${next[t.status]}">${label[t.status]}</button>`;
+					const chip = { New: "busy", "In Progress": "busy", Ready: "ready" }[t.status] || "plain";
 					return `<div class="rk-ticket s-${t.status.replace(/ /g, "")} ${isVoid ? "void" : ""} ${m >= this.late ? "late" : m >= this.late / 2 ? "warn" : ""}" data-name="${esc(t.name)}">
-						<div class="rk-head"><b>${this.number(t)}${where}</b><span data-since="${since}">${m}′</span></div>
-						<div class="rk-sub">${isVoid ? `<b>${__("VOID")}</b> · ` : ""}${esc(t.station || "")} · ${esc(t.waiter || "")} · ${__(t.status, null, "Resto")} ${paper}</div>
-						<ul>${items}</ul>
+						<div class="rk-head"><span class="rk-tno">${this.number(t)}<bdi>${where}</bdi></span><span class="rk-time" data-since="${since}">${this.time_text(m)}</span></div>
+						<div class="rk-sub">${isVoid ? `<span class="rs-chip rs-chip--void">${__("VOID")}</span>` : `<span class="rs-chip rs-chip--${chip}">${__(t.status, null, "Resto")}</span>`}
+							<span>${esc(t.station || "")}${t.waiter ? ` · ${esc(t.waiter)}` : ""}</span> ${paper}</div>
+						<div class="rk-lines">${items}</div>
 						<div class="rk-actions">${btn}
-							${isVoid && this.can_post_waste && (t.items || []).some((d) => d.waste_open) ? `<button class="btn btn-warning btn-sm" data-waste="1">${__("Cooked: Post as Waste")}</button>` : ""}
-							<button class="btn btn-default btn-sm" data-print="1">${t.printed ? __("Reprint") : __("Print", null, "Resto")}</button></div>
+							${isVoid && this.can_post_waste && (t.items || []).some((d) => d.waste_open) ? `<button class="rk-btn rk-btn-w" data-waste="1">${__("Cooked: Post as Waste")}</button>` : ""}
+							<button class="rk-btn" data-print="1">${t.printed ? __("Reprint") : __("Print", null, "Resto")}</button></div>
 					</div>`;
 				})
 				.join("")
@@ -279,6 +295,7 @@ class RestoKitchen {
 				{ fieldname: "list", fieldtype: "HTML" },
 			],
 		});
+		d.$wrapper.find(".modal-content").addClass("rs");
 		const $list = d.fields_dict.list.$wrapper;
 		let rows = [];
 		let seq = 0;
@@ -294,12 +311,12 @@ class RestoKitchen {
 							<div class="rk-daymain"><b>${this.number(t)}${where}</b>
 								<div class="rk-sub">${t.ticket_type === "Void" ? `<b>${__("VOID")}</b> · ` : ""}${esc(t.station || "")} · ${__(t.status, null, "Resto")} · ${esc(frappe.datetime.str_to_user(t.sent_at).split(" ").pop() || "")}</div>
 								<div class="rk-daydish">${esc((t.dishes || []).join("، "))}</div></div>
-							<div class="rk-dayact"><button class="btn btn-default btn-sm" data-dprint>${__("Print", null, "Resto")}</button>
-								${t.ticket_type === "Order" && t.status === "Ready" ? `<button class="btn btn-success btn-sm" data-dserve>${__("Served")}</button>` : ""}
-								${back ? `<button class="btn btn-default btn-sm" data-dback>${__("Recall")}</button>` : ""}</div>
+							<div class="rk-dayact"><button class="rk-btn rk-sm" data-dprint>${__("Print", null, "Resto")}</button>
+								${t.ticket_type === "Order" && t.status === "Ready" ? `<button class="rk-btn rk-sm rk-btn-ok" data-dserve>${__("Served")}</button>` : ""}
+								${back ? `<button class="rk-btn rk-sm" data-dback>${__("Recall")}</button>` : ""}</div>
 						</div>`;
 					})
-					.join("")}</div>${more ? `<div class="text-center"><button class="btn btn-default btn-sm" data-dmore>${__("More")}</button></div>` : ""}`
+					.join("")}</div>${more ? `<div class="text-center"><button class="rk-btn rk-sm" data-dmore>${__("More")}</button></div>` : ""}`
 			);
 			$list.find(".rk-day").scrollTop(top);
 			$list.find("[data-dprint]").on("click", (e) => {
@@ -443,12 +460,12 @@ class RestoKitchen {
 				})
 				.join("، ");
 			parts.push(
-				`<div class="rk-alert red">⚠ ${__("{0} tickets are not printed", [al.unprinted.length])} — ${list}. ${__("Check the printer and the printing screen, or press Print on the ticket.")}</div>`
+				`<div class="rs-banner rs-banner--err rk-alert" role="alert">⚠ ${__("{0} tickets are not printed", [al.unprinted.length])} — ${list}. ${__("Check the printer and the printing screen, or press Print on the ticket.")}</div>`
 			);
 		}
 		if ((al.no_screen || []).length) {
 			parts.push(
-				`<div class="rk-alert orange">⚠ ${__("No screen is printing automatically for: {0}. Turn on Auto Printing on the computer with the printer.", [esc(al.no_screen.join("، "))])}</div>`
+				`<div class="rs-banner rs-banner--warn rk-alert" role="status">⚠ ${__("No screen is printing automatically for: {0}. Turn on Auto Printing on the computer with the printer.", [esc(al.no_screen.join("، "))])}</div>`
 			);
 		}
 		this.$alerts.html(parts.join(""));
@@ -562,12 +579,12 @@ class RestoKitchen {
 		const esc = frappe.utils.escape_html;
 		const chips = so.items
 			.map(
-				(i) => `<button class="rk-out" data-out="${esc(i.item_code)}" ${so.can_mark ? "" : "disabled"} title="${esc(__("Marked by {0}", [i.marked_by]))}">
+				(i) => `<button class="rs-chip rs-chip--void rk-out" data-out="${esc(i.item_code)}" ${so.can_mark ? "" : "disabled"} title="${esc(__("Marked by {0}", [i.marked_by]))}">
 					${esc(i.item_name)}${so.can_mark ? " ✕" : ""}</button>`
 			)
 			.join("");
 		this.$soldout.html(`<b>${__("Sold Out Today")}</b>${chips || `<span class="rk-out-none">${__("No dish is sold out", null, "Resto Sold Out")}</span>`}
-			${so.can_mark ? `<button class="btn btn-default btn-sm" data-out-add="1">${__("Sold Out Today")}</button>` : ""}`);
+			${so.can_mark ? `<button class="rk-btn rk-sm" data-out-add="1">${__("Sold Out Today")}</button>` : ""}`);
 	}
 
 	// One short line however many ran out (D-330); «عرض» lists them.
@@ -575,9 +592,9 @@ class RestoKitchen {
 		const list = this.prep_out || [];
 		this.$prepout.html(
 			list.length
-				? `<div class="rk-alert orange rk-prep"><div>${resto.prep_out.summary(list)}</div>
-				<div class="rk-prep-btns"><button class="btn btn-default btn-sm" data-prep-later="1">${__("Not Now", null, "Resto Sold Out")}</button>
-				<button class="btn btn-warning btn-sm" data-prep-show="1">${__("Show", null, "Resto Sold Out")}</button></div></div>`
+				? `<div class="rs-banner rs-banner--warn rk-alert rk-prep" role="status"><div>${resto.prep_out.summary(list)}</div>
+				<div class="rk-prep-btns"><button class="rk-btn rk-sm" data-prep-later="1">${__("Not Now", null, "Resto Sold Out")}</button>
+				<button class="rk-btn rk-sm rk-btn-p" data-prep-show="1">${__("Show", null, "Resto Sold Out")}</button></div></div>`
 				: ""
 		);
 	}
@@ -641,51 +658,78 @@ class RestoKitchen {
 		});
 	}
 
+	// resto's look (D-344): big ticket text, the order's number on top, a late ticket in amber, a
+	// voided dish struck through in red, one charcoal button per ticket.
 	static css() {
 		return `
+		.rk-page { background:var(--rs-bg); }
+		.rk-page .layout-main-section { background:transparent; }
 		.rk-prep { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
-		.rk-prep-btns { display:flex; gap:6px; }
-		.rk-soldout { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; }
+		.rk-prep-btns { display:flex; gap:8px; }
+		.rk-soldout { position:sticky; bottom:0; z-index:2; display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:16px; padding:12px 16px;
+			background:var(--rs-surface); border:1px solid var(--rs-line); border-radius:var(--rs-radius-md); box-shadow:var(--rs-shadow-1); }
 		.rk-soldout:empty { display:none; }
-		.rk-out { border:1px solid var(--red-300, #feb2b2); background:var(--red-50, #fff5f5); color:var(--red-700, #c53030); border-radius:999px; padding:4px 12px; font-weight:700; text-decoration:line-through; }
-		.rk-out:disabled { opacity:1; cursor:default; }
-		.rk-out-none { color:var(--text-muted); }
-		.rk-board { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px,1fr)); gap:12px; align-items:start; }
-		.rk-empty { font-size:20px; opacity:.6; padding:40px; text-align:center; grid-column:1/-1; }
-		.rk-ticket { border-radius:10px; border:3px solid var(--blue-400, #63b3ed); background:var(--card-bg); padding:10px; }
-		.rk-ticket.s-InProgress { border-color:var(--orange-400, #f6ad55); }
-		.rk-ticket.s-Ready { border-color:var(--green-500, #48bb78); opacity:.8; }
-		.rk-ticket.s-Served { opacity:.45; }
-		.rk-ticket.warn .rk-head span { color:var(--orange-600, #dd6b20); }
-		.rk-ticket.late .rk-head span { color:var(--red-600, #e53e3e); font-weight:700; }
-		.rk-ticket.void { border-color:var(--red-500, #f56565); background:var(--red-50, #fff5f5); }
-		.rk-head { display:flex; justify-content:space-between; font-size:17px; }
-		.rk-sub { font-size:12px; opacity:.75; margin-bottom:6px; }
-		.rk-ticket ul { padding-inline-start:18px; margin:0 0 8px; font-size:15px; }
-		.rk-ticket.void ul, .rk-voided b { text-decoration:line-through; }
-		.rk-voided { opacity:.55; }
-		.rk-vtag { background:#E24C4C; color:#fff; border-radius:4px; padding:0 4px; font-size:11px; text-decoration:none; }
-		.rk-mod { font-size:13px; color:var(--text-muted); }
-		.rk-note { font-size:13px; color:var(--red-600, #e53e3e); font-weight:600; }
-		.rk-sides { font-size:14px; font-weight:700; color:var(--orange-600, #c05621); }
-		.rk-sides .resto-without { color:var(--red-600, #c53030); font-weight:800; font-size:17px; }
-		.rk-course { font-size:11px; background:var(--gray-100); border-radius:6px; padding:0 6px; margin-inline-start:4px; }
-		.rk-actions { display:flex; gap:6px; } .rk-saving { opacity:.75; } .rk-round { background:#111; color:#fff; border-radius:6px; padding:0 6px; font-size:13px; } .rk-wait { align-self:center; font-size:13px; color:#555; } .rk-busy { cursor:progress; opacity:.7; }
-		.rk-no { font-size:20px; font-weight:800; }
-		.rk-day { display:flex; flex-direction:column; gap:6px; max-height:60vh; overflow:auto; margin-bottom:8px; }
-		.rk-dayrow { display:flex; gap:10px; align-items:center; justify-content:space-between; border:1px solid var(--gray-300, #ddd); border-inline-start:6px solid var(--gray-400, #bbb); border-radius:8px; padding:8px 10px; }
-		.rk-dayrow.s-New { border-inline-start-color:var(--blue-500, #3182ce); } .rk-dayrow.s-InProgress { border-inline-start-color:var(--orange-500, #dd6b20); }
-		.rk-dayrow.s-Ready { border-inline-start-color:var(--green-500, #38a169); } .rk-dayrow.s-Cancelled { opacity:.6; }
-		.rk-daydish { font-size:13px; } .rk-dayact { display:flex; gap:6px; flex-shrink:0; }
-		.rk-printed { color:var(--green-600, #2f855a); margin-inline-start:4px; }
-		.rk-unprinted { color:var(--red-600, #e53e3e); font-weight:700; margin-inline-start:4px; }
-		.rk-unprinted-muted { color:var(--text-muted, #8d99a6); margin-inline-start:4px; }
+		.rk-out { border:0; font:inherit; font-size:14px; font-weight:700; min-height:36px; cursor:pointer; }
+		.rk-out:disabled { cursor:default; }
+		.rk-out-none { color:var(--rs-muted); }
+		.rk-board { display:grid; grid-template-columns:repeat(auto-fill, minmax(280px, 1fr)); gap:14px; align-items:start; }
+		.rk-empty { font-size:20px; color:var(--rs-muted); padding:40px; text-align:center; grid-column:1/-1; }
+		.rk-ticket { display:flex; flex-direction:column; background:var(--rs-surface); border:1px solid var(--rs-line); border-radius:var(--rs-radius-lg);
+			overflow:hidden; box-shadow:var(--rs-shadow-1); }
+		.rk-ticket.s-Ready { border-color:var(--rs-ready); box-shadow:inset 0 0 0 1px var(--rs-ready); }
+		.rk-ticket.s-Served { opacity:.5; }
+		.rk-ticket.void { border-color:var(--rs-danger); box-shadow:inset 0 0 0 1px var(--rs-danger); }
+		.rk-ticket.void .rk-lines { background:var(--rs-danger-soft); }
+		.rk-ticket.late { border-color:var(--rs-held); box-shadow:inset 0 0 0 1px var(--rs-held); }
+		.rk-head { display:flex; justify-content:space-between; align-items:baseline; gap:8px; padding:12px; background:var(--rs-surface-2); border-bottom:1px solid var(--rs-line); }
+		.rk-ticket.late .rk-head { background:var(--rs-held-soft); }
+		.rk-tno { font-size:20px; font-weight:800; line-height:1.3; color:var(--rs-ink); }
+		.rk-no { font-size:22px; font-weight:800; }
+		.rk-round { background:var(--rs-busy-soft); color:var(--rs-busy-ink); border-radius:6px; padding:0 6px; font-size:13px; font-weight:700; vertical-align:middle; }
+		.rk-time { font-size:14px; font-weight:700; color:var(--rs-muted); white-space:nowrap; }
+		.rk-ticket.warn .rk-time { color:var(--rs-held-ink); }
+		.rk-ticket.late .rk-time { color:var(--rs-held-ink); font-weight:800; }
+		.rk-ticket .rk-sub { display:flex; flex-wrap:wrap; align-items:center; gap:4px 8px; font-size:12px; color:var(--rs-muted); padding:8px 12px 0; }
+		.rk-sub { font-size:12px; color:var(--rs-muted); }
+		.rk-lines { display:flex; flex-direction:column; gap:8px; padding:8px 12px 12px; }
+		.rk-line { display:flex; gap:8px; font-size:18px; font-weight:700; line-height:1.35; color:var(--rs-ink); }
+		.rk-q { min-width:32px; flex-shrink:0; color:var(--rs-ink-2); }
+		.rk-ld { min-width:0; }
+		.rk-voided { color:var(--rs-danger-ink); }
+		.rk-voided .rk-iname, .rk-voided .rk-q, .rk-ticket.void .rk-iname, .rk-ticket.void .rk-q { text-decoration:line-through; }
+		.rk-vtag { display:inline-block; background:var(--rs-danger); color:var(--rs-on-danger); border-radius:4px; padding:0 6px; font-size:12px; text-decoration:none; }
+		.rk-mod { font-size:14px; font-weight:400; color:var(--rs-muted); }
+		.rk-note { font-size:14px; font-weight:700; color:var(--rs-danger-ink); }
+		.rk-sides { font-size:15px; font-weight:700; color:var(--rs-held-ink); }
+		.rk-sides .resto-without { color:var(--rs-danger-ink); font-weight:800; font-size:18px; }
+		.rk-course { font-size:12px; font-weight:700; background:var(--rs-surface-2); color:var(--rs-ink-2); border-radius:6px; padding:0 6px; margin-inline-start:4px; }
+		.rk-actions { display:flex; flex-wrap:wrap; gap:8px; padding:12px; border-top:1px solid var(--rs-line); margin-top:auto; }
+		.rk-actions .rk-btn-p, .rk-actions .rk-btn-d { flex:1; }
+		.rk-btn { min-height:48px; padding:0 14px; border-radius:var(--rs-radius-md); border:1px solid var(--rs-line-strong); background:var(--rs-surface); color:var(--rs-ink);
+			font:inherit; font-size:15px; font-weight:700; display:inline-flex; align-items:center; justify-content:center; gap:6px; cursor:pointer; white-space:nowrap; }
+		.rk-btn:hover:not(:disabled) { background:var(--rs-surface-2); }
+		.rk-btn:disabled { opacity:.5; cursor:not-allowed; }
+		.rk-btn.rk-sm { min-height:40px; font-size:14px; }
+		.rk-btn-p, .rk-btn-p:hover:not(:disabled) { background:var(--rs-charcoal); border-color:var(--rs-charcoal); color:var(--rs-on-charcoal); }
+		.rk-btn-d, .rk-btn-d:hover:not(:disabled) { background:var(--rs-danger); border-color:var(--rs-danger); color:var(--rs-on-danger); }
+		.rk-btn-p:hover:not(:disabled), .rk-btn-d:hover:not(:disabled) { filter:brightness(1.12); }
+		.rk-btn-w, .rk-btn-w:hover:not(:disabled) { background:var(--rs-held-soft); border-color:var(--rs-held); color:var(--rs-held-ink); }
+		.rk-btn-ok, .rk-btn-ok:hover:not(:disabled) { background:var(--rs-ready-soft); border-color:var(--rs-ready); color:var(--rs-ready-ink); }
+		.rk-saving { opacity:.75; } .rk-wait { align-self:center; font-size:13px; color:var(--rs-muted); } .rk-busy { cursor:progress; opacity:.7; }
+		.rk-day { display:flex; flex-direction:column; gap:8px; max-height:60vh; overflow:auto; margin-bottom:8px; }
+		.rk-dayrow { display:flex; gap:10px; align-items:center; justify-content:space-between; border:1px solid var(--rs-line); border-inline-start:6px solid var(--rs-line-strong);
+			border-radius:var(--rs-radius-md); padding:8px 10px; background:var(--rs-surface); }
+		.rk-dayrow.s-New, .rk-dayrow.s-InProgress { border-inline-start-color:var(--rs-busy); }
+		.rk-dayrow.s-Ready { border-inline-start-color:var(--rs-ready); } .rk-dayrow.s-Cancelled { opacity:.6; }
+		.rk-daydish { font-size:14px; } .rk-dayact { display:flex; gap:6px; flex-shrink:0; }
+		.rk-printed { color:var(--rs-ready-ink); margin-inline-start:4px; }
+		.rk-unprinted { color:var(--rs-danger-ink); font-weight:700; margin-inline-start:4px; }
+		.rk-unprinted-muted { color:var(--rs-muted); margin-inline-start:4px; }
 		.rk-alerts:empty { display:none; }
-		.rk-alert { border-radius:8px; padding:8px 12px; margin-bottom:8px; font-size:15px; font-weight:600; }
-		.rk-alert.red { background:var(--red-100, #fed7d7); color:var(--red-800, #9b2c2c); border:2px solid var(--red-500, #f56565); }
-		.rk-alert.orange { background:var(--orange-100, #feebc8); color:var(--orange-800, #9c4221); }
-		.rk-autoprint-on { background:var(--green-500, #48bb78) !important; color:#fff !important; }
-		.rk-autoprint-off { background:var(--red-500, #f56565) !important; color:#fff !important; }
-		.rk-actions .btn-primary, .rk-actions .btn-danger { flex:1; padding:8px; font-size:15px; }`;
+		.rk-alert { font-size:15px; font-weight:700; }
+		.rk-alert.rs-banner--err { border:2px solid var(--rs-danger); }
+		.rk-autoprint-on { background:var(--rs-ready-soft) !important; color:var(--rs-ready-ink) !important; border-color:var(--rs-ready) !important; }
+		.rk-autoprint-off { background:var(--rs-danger-soft) !important; color:var(--rs-danger-ink) !important; border-color:var(--rs-danger) !important; }
+		@media (max-width: 575px) { .rk-board { grid-template-columns:1fr; } .rk-dayrow { flex-wrap:wrap; } }`;
 	}
 }
