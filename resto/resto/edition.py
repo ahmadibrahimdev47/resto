@@ -66,7 +66,6 @@ LAYOUT = (
 		(
 			("Page", "resto-reports"),
 			("Report", "Resto Daily Sales"),
-			("Report", "Resto Daily Profit and Loss"),
 		),
 	),
 	(

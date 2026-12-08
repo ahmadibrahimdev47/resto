@@ -120,7 +120,8 @@ class TestRoleLinks(IntegrationTestCase):
 	def test_supplier_dues_only_for_who_can_open_the_report(self):
 		# A Report link is shown by the report's roles (ERPNext's own), so a floor role never sees it.
 		names = [i.get("link_to") for i in links()]
-		self.assertEqual(names[names.index("Purchase Invoice") + 1], "Accounts Payable Summary")
+		# Right after the purchases and the suppliers page (D-334).
+		self.assertEqual(names[names.index("Purchase Invoice") + 1 : names.index("Purchase Invoice") + 3], ["resto-suppliers", "Accounts Payable Summary"])
 		item = next(i for i in links() if i.get("link_to") == "Accounts Payable Summary")
 		self.assertEqual(item["link_type"], "Report")
 		report = frappe.get_doc("Report", "Accounts Payable Summary")
@@ -243,7 +244,8 @@ class TestWorkersForTheManager(IntegrationTestCase):
 
 	def test_the_link_opens_the_employee_list_in_the_restaurant_sidebar(self):
 		names = [i.get("link_to") for i in links()]
-		self.assertEqual(names[names.index("Resto Reservation") + 1], "Employee")
+		# Right after the reservations and the customers page (D-334).
+		self.assertEqual(names[names.index("Resto Reservation") + 1 : names.index("Resto Reservation") + 3], ["resto-customers", "Employee"])
 		item = next(i for i in links() if i.get("link_to") == "Employee")
 		self.assertEqual((item["label"], item["link_type"]), ("Workers", "DocType"))
 		self.assertFalse(item.get("open_in_new_tab"))
