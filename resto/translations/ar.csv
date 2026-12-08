@@ -2412,3 +2412,7 @@
 "Walk-in Customer","عميل نقدي","Resto Customer"
 "Current: {0}","الحالي: {0}","Resto Customer"
 "Not found?","لم تجد العميل؟","Resto Customer"
+"Paid From","الدفع من","Resto Payment"
+"Cash · gives change","نقدي · يُرجَع منه الباقي","Resto Payment"
+"The exact amount only","بالمبلغ بالضبط فقط","Resto Payment"
+"The Rest on Account","الباقي آجل","Resto Payment"
