@@ -3,6 +3,7 @@ the one question it answers. A user sees only the reports they may open."""
 
 import frappe
 from frappe import _
+from frappe.utils import add_days, nowdate
 
 # (group, [(report, the question it answers)]), in the order the page shows them.
 GROUPS = (
@@ -61,6 +62,23 @@ CONTEXT = "Resto Reports Hub"
 # ERPNext reports under the names the restaurant sidebar gives them.
 TITLES = {"Accounts Payable Summary": "Supplier Dues", "Itemwise Recommended Reorder Level": "Suggested Reorder Level"}
 
+# More words the search finds a report by (D-346): the cashier's words for what it shows.
+KEYWORDS = {
+	"Resto Daily Sales": "drawer cash payment methods",
+	"Resto Shifts Register": "drawer cash shift difference",
+	"Resto Main Accounts": "drawer safe bank cash",
+	"Accounts Payable Summary": "supplier dues owed",
+}
+
+
+def _defaults(name):
+	"""Filters a report needs to open at all (D-346): ERPNext's reorder level wants a period."""
+	if name == "Itemwise Recommended Reorder Level":
+		from erpnext import get_default_company
+
+		return {"company": get_default_company(), "from_date": add_days(nowdate(), -30), "to_date": nowdate()}
+	return None
+
 
 @frappe.whitelist()
 def get_reports():
@@ -73,7 +91,12 @@ def get_reports():
 			report = frappe.get_doc("Report", name)
 			if report.disabled or not report.is_permitted():
 				continue
-			rows.append({"report": name, "title": _(TITLES.get(name, name)), "question": _(question, context=CONTEXT)})
+			row = {"report": name, "title": _(TITLES.get(name, name)), "question": _(question, context=CONTEXT)}
+			if name in KEYWORDS:
+				row["keywords"] = _(KEYWORDS[name], context=CONTEXT)
+			if filters := _defaults(name):
+				row["filters"] = filters
+			rows.append(row)
 		if rows:
 			groups.append({"group": _(group, context=CONTEXT), "reports": rows})
 	return groups

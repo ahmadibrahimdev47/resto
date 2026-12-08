@@ -33,7 +33,11 @@ frappe.pages["resto-reports"].on_page_load = function (wrapper) {
 	// The desk router, not a page load: the route stays right whatever the desk prefix is.
 	$(page.body).on("click", ".rr-q", (e) => {
 		e.preventDefault();
-		frappe.set_route("query-report", $(e.currentTarget).attr("data-report"));
+		const name = $(e.currentTarget).attr("data-report");
+		// A report that needs filters to open gets them from the hub (D-346).
+		const row = groups.flatMap((g) => g.reports).find((x) => x.report === name);
+		if (row && row.filters) frappe.set_route("query-report", name, row.filters);
+		else frappe.set_route("query-report", name);
 	});
 	const DOTS = ["--rs-busy", "--rs-ready", "--rs-held", "--rs-bill", "--rs-away"];
 	// Letters only: no tashkeel, one form of alef, ya and ta marbuta, so «الهالك» finds «هالك».
@@ -50,7 +54,7 @@ frappe.pages["resto-reports"].on_page_load = function (wrapper) {
 		const q = norm($(page.body).find(".rr-search").val()).trim();
 		const html = groups
 			.map((g, i) => {
-				const rows = g.reports.filter((x) => !q || norm(`${x.question} ${x.title} ${g.group}`).includes(q));
+				const rows = g.reports.filter((x) => !q || norm(`${x.question} ${x.title} ${g.group} ${x.keywords || ""}`).includes(q));
 				if (!rows.length) return "";
 				return `<section class="rr-grp" style="--rr-dot: var(${DOTS[i % DOTS.length]})"><h3><i aria-hidden="true"></i>${esc(g.group)}</h3>
 					${rows
