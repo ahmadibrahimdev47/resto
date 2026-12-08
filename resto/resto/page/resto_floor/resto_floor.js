@@ -2530,11 +2530,7 @@ class RestoFloor {
 			},
 		});
 		// «+ مورد جديد» stays at the end of the list whatever is typed.
-		const ac = d.fields_dict.supplier.awesomplete;
-		if (ac) {
-			const filter = ac.filter;
-			ac.filter = (item, input) => item.value === NEW || filter(item, input);
-		}
+		RestoFloor.always_show(d.fields_dict.supplier.awesomplete, NEW);
 		d.show();
 	}
 
@@ -4312,6 +4308,16 @@ class RestoFloor {
 	// Where the order's dishes are, set from the floor (D-293): for a kitchen that runs on printers
 	// alone, no screen moves them. Any state at once; «Served» shows the table served, waiting for
 	// payment (D-291). The kitchen screen keeps all its own steps, and the last move wins.
+	// An Autocomplete option shown whatever is typed (D-334). Frappe's own filter reads `this`, so it
+	// is called on the list it belongs to.
+	static always_show(ac, value) {
+		if (!ac) return;
+		const filter = ac.filter;
+		ac.filter = function (item, input) {
+			return item.value === value || filter.call(this, item, input);
+		};
+	}
+
 	static KITCHEN_STATES = ["Sent", "In Progress", "Ready", "Served"];
 
 	kitchen_state_label(state) {
