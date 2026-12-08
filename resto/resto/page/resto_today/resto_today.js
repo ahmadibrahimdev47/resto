@@ -202,7 +202,7 @@ class RestoToday {
 						flt(d.drawer_purchases && d.drawer_purchases.value) > 0.005 ? __("{0} of it from the drawer", [cur(d.drawer_purchases.value)], "Resto Today") : "",
 						details
 					),
-					kpi("k_food", __("Total Food Cost %"), d.food_cost, d.food_cost && `${flt(d.food_cost.value, 1)}%`, __("of sales", null, "Resto Today"), details),
+					kpi("k_food", __("Food Cost Ratio", null, "Resto Today"), d.food_cost, d.food_cost && `${flt(d.food_cost.value, 1)}%`, __("of sales", null, "Resto Today"), details),
 					kpi(
 						"k_drawer",
 						__("Cash in the Open Drawers", null, "Resto Today"),
