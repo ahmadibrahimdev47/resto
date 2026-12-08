@@ -208,15 +208,23 @@ def item_problem(code):
 
 
 def check_stock(si, throw=True):
-	"""A packaging or consumable item short in the warehouse, named: before the bill is saved (throw),
-	and on the bill shown before the payment is taken (the message, or None)."""
+	"""A stock item short in the warehouse, named: before the bill is saved (throw), and on the bill
+	shown before the payment is taken (the message, or None). The packaging and consumable rows, and
+	what ERPNext posts for each dish row: its bundle's parts with the sides served (D-340), which
+	ERPNext only lists when the bill is saved."""
+	if cint(frappe.db.get_single_value("Stock Settings", "allow_negative_stock")):
+		return None
 	need = defaultdict(float)
 	for d in si.items:
+		warehouse = d.warehouse or si.get("set_warehouse")
 		if d.get("resto_packaging"):
-			need[(d.item_code, d.warehouse)] += flt(d.stock_qty or d.qty)
-	if not need or cint(frappe.db.get_single_value("Stock Settings", "allow_negative_stock")):
-		return None
+			need[(d.item_code, warehouse)] += flt(d.stock_qty or d.qty)
+		else:
+			for item, per_dish in _bundle_parts(d).items():
+				need[(item, warehouse)] += flt(per_dish) * flt(d.stock_qty or d.qty)
 	for (item, warehouse), qty in need.items():
+		if not cint(frappe.get_cached_value("Item", item, "is_stock_item")):
+			continue
 		if cint(frappe.get_cached_value("Item", item, "allow_negative_stock")):
 			continue
 		have = flt(frappe.db.get_value("Bin", {"item_code": item, "warehouse": warehouse}, "actual_qty"))
@@ -231,6 +239,28 @@ def check_stock(si, throw=True):
 				frappe.throw(message)
 			return message
 	return None
+
+
+def _bundle_parts(row):
+	"""Stock qty per dish that ERPNext posts for a dish row: its Product Bundle's items, or, when the
+	sides served were changed, what the sides check packs instead. {} for an item with no bundle."""
+	if row.get("resto_sides"):
+		from resto.resto import sides
+
+		kept = len(frappe.local.message_log)
+		try:
+			return sides.dish_components(row.item_code, sides._loads(row.resto_sides, row.item_name))
+		except frappe.ValidationError:
+			# The invoice's own sides check refuses it with its message: nothing to add here.
+			del frappe.local.message_log[kept:]
+			return {}
+	bundle = frappe.db.get_value("Product Bundle", {"new_item_code": row.item_code, "disabled": 0}, "name")
+	if not bundle:
+		return {}
+	parts = defaultdict(float)
+	for r in frappe.get_all("Product Bundle Item", filters={"parent": bundle}, fields=["item_code", "qty"]):
+		parts[r.item_code] += flt(r.qty)
+	return parts
 
 
 def set_extra(doc, item_code, qty):

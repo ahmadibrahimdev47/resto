@@ -275,6 +275,26 @@ class TestPackaging(IntegrationTestCase):
 		order = self.order("Takeaway", ("DISH-BOXED", 1))
 		self.assertIn("Pack Short", floor.get_bill(order)["stock_warning"] or "")
 
+	def test_a_short_part_of_a_dish_is_named_before_the_payment(self):
+		# A box put in the dish's own recipe (its bundle), not as its packaging (D-340): ERPNext posts it
+		# with the dish when the bill is saved, so it is checked with the packaging, by name.
+		fx.item("DISH-BOXINSIDE", stock=0, group="Resto Food")
+		fx.price("DISH-BOXINSIDE", 20)
+		dish("DISH-BOXINSIDE", [("PACK-SHORT", 1)], [])
+		frappe.db.set_value("Item", "PACK-SHORT", "allow_negative_stock", 0)
+		self.assertLess(fx.bin_qty("PACK-SHORT"), 1)
+		order = self.order("Takeaway", ("DISH-BOXINSIDE", 1))
+		self.assertIn("Pack Short", floor.get_bill(order)["stock_warning"] or "")
+		count = frappe.db.count("Sales Invoice", {"resto_order": order})
+		with self.assertRaises(frappe.ValidationError) as e:
+			self.pay(order)
+		self.assertIn("Pack Short", str(e.exception))
+		self.assertEqual(frappe.db.count("Sales Invoice", {"resto_order": order}), count)
+
+	def test_a_dish_with_its_parts_in_stock_has_no_warning(self):
+		order = self.order("Takeaway", ("DISH-BOXED", 1))
+		self.assertIsNone(floor.get_bill(order)["stock_warning"])
+
 	def test_a_dish_inside_another_dish_brings_no_box(self):
 		order = self.order("Takeaway", ("DISH-COMBO", 1))
 		si, _bill = self.pay(order)
