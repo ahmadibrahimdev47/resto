@@ -75,6 +75,15 @@ body[data-route^="resto-kitchen"] .modal-footer :is(.btn, .es-button),
 body[data-route^="resto-today"] .modal-footer :is(.btn, .es-button) {
 	min-height: 48px; padding-inline: 20px; font-size: 15px; font-weight: 700; border-radius: 10px;
 }
+/* Dialogs on resto's screens fit the window (D-352): the head and the foot with the main action stay
+   in sight and only the middle scrolls, when it has to. A dialog drawn in HTML keeps its own foot in
+   sight with .rs-dfoot. */
+body:is([data-route^="resto-floor"], [data-route^="resto-kitchen"], [data-route^="resto-today"], [data-route^="resto-prices"]) .modal-dialog { margin-top: 12px; margin-bottom: 12px; }
+body:is([data-route^="resto-floor"], [data-route^="resto-kitchen"], [data-route^="resto-today"], [data-route^="resto-prices"]) .modal-content {
+	max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); display: flex; flex-direction: column; }
+body:is([data-route^="resto-floor"], [data-route^="resto-kitchen"], [data-route^="resto-today"], [data-route^="resto-prices"]) :is(.modal-header, .modal-footer) { flex-shrink: 0; }
+body:is([data-route^="resto-floor"], [data-route^="resto-kitchen"], [data-route^="resto-today"], [data-route^="resto-prices"]) .modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.rs-dfoot { position: sticky; bottom: 0; z-index: 2; background: var(--rs-surface); box-shadow: 0 24px 0 var(--rs-surface); }
 /* Banners: results, warnings, errors (D-336). */
 .rs-banner { display: flex; gap: var(--rs-space-3); align-items: flex-start; padding: var(--rs-space-3) var(--rs-space-4); margin-bottom: var(--rs-space-3);
 	border-radius: var(--rs-radius-md); background: var(--rs-surface-2); color: var(--rs-ink-2); }

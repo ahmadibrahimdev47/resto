@@ -2029,7 +2029,7 @@ class RestoFloor {
 		const acts = [];
 		const btn = (a, cls = "") => {
 			acts.push(a);
-			return `<button class="rf-act ${cls}" data-act="${acts.length - 1}"><b>${a[0]}</b>${a[3] ? `<span>${esc(a[3])}</span>` : ""}</button>`;
+			return `<button class="rf-act ${cls}" data-act="${acts.length - 1}" ${a[3] ? `title="${esc(a[3])}"` : ""}><b>${a[0]}</b>${a[3] ? `<span>${esc(a[3])}</span>` : ""}</button>`;
 		};
 		const group = (title, list) =>
 			list.length ? `<div class="rf-shp-g"><h3>${title}</h3><div class="rf-shp-btns">${list.map((a) => btn(a)).join("")}</div></div>` : "";
@@ -2040,13 +2040,13 @@ class RestoFloor {
 			<span class="rf-st s-ready dot">${since ? __("Shift open · for {0}", [since], "Resto Shift") : __("Shift open", null, "Resto Shift")}</span>
 			<span class="rf-shp-who">${__("Cashier: {0}", [esc(f.user_name || "")], "Resto Shift")}</span></div>`;
 		const close = btn([__("Close Shift"), () => this.close_shift()], "rf-act-close");
-		const foot = `<div class="rf-shp-foot"><span>${__("You count the drawer and each payment source; the difference is recorded by itself.", null, "Resto Shift")}</span>
+		const foot = `<div class="rf-shp-foot rs-dfoot"><span>${__("You count the drawer and each payment source; the difference is recorded by itself.", null, "Resto Shift")}</span>
 			<button class="rf-btn" data-summary>${__("Shift Summary Now")}</button>${close}</div>`;
 		const body = `<section class="rf-shp-acts" aria-label="${__("Drawer Moves", null, "Resto Shift")}">
 			${group(__("Money Out", null, "Resto Shift"), g.out)}
 			${group(__("Money In", null, "Resto Shift"), g.in)}
 			${group(__("No Money Moves", null, "Resto Shift"), g.other)}
-			${ck ? this.checklist_html(ck) : ""}</section>`;
+			${ck ? this.checklist_html(ck, true) : ""}</section>`;
 		const sum = this.shift_sum_html(sm);
 		d.fields_dict.html.$wrapper.html(`<div class="rf-root rf-mdlg rf-shp">${head}
 			<div class="rf-shp-grid ${sum ? "" : "one"}">${sum}${body}</div>${foot}</div>`);
@@ -2095,7 +2095,7 @@ class RestoFloor {
 	}
 
 	// What to look at before closing the shift (D-326): ✓ done, ! to look at, each opening where it is.
-	checklist_html(ck) {
+	checklist_html(ck, folded = false) {
 		if (!ck || !ck.lines) return "";
 		this._ck_links = ck.lines.map((l) => l.link);
 		const lines = ck.lines
@@ -2108,8 +2108,11 @@ class RestoFloor {
 		const why = ck.block_open_orders
 			? __("The shift cannot close while orders are open", null, "Resto Shift Checklist")
 			: __("A warning only: it does not stop the close", null, "Resto Shift Checklist");
-		return `<div class="rf-ck"><div class="rf-ck-head"><b>${__("Before Closing the Shift", null, "Resto Shift Checklist")}</b>
-			${ck.todo ? `<span class="rf-ck-n">${__("{0} to look at", [ck.todo], "Resto Shift Checklist")}</span>` : ""}<small>${why}</small></div>
+		const head = `<b>${__("Before Closing the Shift", null, "Resto Shift Checklist")}</b>
+			${ck.todo ? `<span class="rf-ck-n">${__("{0} to look at", [ck.todo], "Resto Shift Checklist")}</span>` : `<span class="rf-ck-ok">✓</span>`}<small>${why}</small>`;
+		// On the shift screen it is one line that opens on a click (D-352): the close shows it open.
+		if (folded) return `<details class="rf-ck rf-ck-fold"><summary class="rf-ck-head">${head}</summary><div class="rf-ck-grid">${lines}</div></details>`;
+		return `<div class="rf-ck"><div class="rf-ck-head">${head}</div>
 			<div class="rf-ck-grid">${lines}</div></div>`;
 	}
 
@@ -2222,7 +2225,7 @@ class RestoFloor {
 				)
 				.join("");
 		const body = cols.map((c) => `<div class="rf-menu-list">${btns(c)}</div>`).join("");
-		const foot = grouped && (acts.foot || []).length ? `<div class="rf-menu-foot">${btns(acts.foot)}</div>` : "";
+		const foot = grouped && (acts.foot || []).length ? `<div class="rf-menu-foot rs-dfoot">${btns(acts.foot)}</div>` : "";
 		const head = (grouped && acts.head) || "";
 		d.fields_dict.html.$wrapper.html(`<div class="rf-root rf-mdlg">${head}${two ? `<div class="rf-menu-cols">${body}</div>` : body}${foot}</div>`);
 		if (grouped && acts.bind) acts.bind(d.fields_dict.html.$wrapper, d);
@@ -4945,7 +4948,10 @@ class RestoFloor {
 			if (!root || !box) return;
 			root.style.maxHeight = "";
 			if (window.matchMedia("(max-width: 900px)").matches) return;
+			// Measured with the dialog's own cap (D-352) off, so the chrome is the head and paddings only.
+			box.style.maxHeight = "none";
 			const chrome = box.offsetHeight - root.offsetHeight;
+			box.style.maxHeight = "";
 			const margin = 2 * Math.min(Math.max(box.getBoundingClientRect().top, 8), 16);
 			root.style.maxHeight = `${Math.max(window.innerHeight - margin - chrome, 360)}px`;
 		};
@@ -5623,13 +5629,23 @@ class RestoFloor {
 		.rf-shp-src { background:var(--rf-soft); border-radius:var(--rs-radius-md); padding:8px 10px; font-size:12px; color:var(--rf-muted); }
 		.rf-shp-src .rs-num { font-size:16px; font-weight:800; color:var(--rf-ink); }
 		.rf-shp-note { color:var(--rf-muted); font-size:13px; margin:0; }
-		.rf-shp-acts { display:flex; flex-direction:column; gap:16px; min-width:0; }
-		.rf-shp-btns { display:grid; grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:8px; }
-		.rf-act { display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:2px; min-height:72px; padding:12px 14px;
+		.rf-shp-acts { display:flex; flex-direction:column; gap:12px; min-width:0; }
+		.rf-shp-btns { display:grid; grid-template-columns:repeat(auto-fill, minmax(180px, 1fr)); gap:8px; }
+		.rf-act { display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:2px; min-height:60px; padding:8px 12px; min-width:0;
 			border-radius:var(--rs-radius-md); border:1px solid var(--rf-strong); background:var(--rf-card); color:var(--rf-ink); font:inherit; text-align:start; cursor:pointer; }
 		.rf-act:hover { background:var(--rf-soft); }
 		.rf-act b { font-size:15px; font-weight:800; }
-		.rf-act span { font-size:12px; color:var(--rf-muted); line-height:1.4; white-space:normal; }
+		.rf-act span { font-size:12px; color:var(--rf-muted); line-height:1.4; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+		.rf-shp-acts .rf-shp-g h3 { margin-bottom:6px; }
+		.rf-ck-fold { padding:0; }
+		.rf-ck-fold > summary { list-style:none; cursor:pointer; margin:0; min-height:44px; padding:8px 12px; }
+		.rf-ck-fold > summary::-webkit-details-marker { display:none; }
+		.rf-ck-fold > summary::after { content:"▾"; color:var(--rf-muted); }
+		.rf-ck-fold[open] > summary::after { content:"▴"; }
+		.rf-ck-fold > .rf-ck-grid { padding:0 12px 10px; }
+		.rf-ck-ok { color:var(--rf-green); font-weight:800; }
+		.rf-shp-foot.rs-dfoot { background:var(--rf-card); box-shadow:0 24px 0 var(--rf-card); padding-bottom:4px; }
+		.rf-menu-foot.rs-dfoot { background:var(--rf-card); box-shadow:0 24px 0 var(--rf-card); }
 		.rf-shp .rf-ck { margin-bottom:0; }
 		.rf-shp-foot { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; border-top:1px solid var(--rf-line); padding-top:12px; }
 		.rf-shp-foot > span { flex:1 1 240px; color:var(--rf-muted); font-size:13px; }
