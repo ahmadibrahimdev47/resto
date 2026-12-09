@@ -4935,6 +4935,21 @@ class RestoFloor {
 
 		const d = new frappe.ui.Dialog({ title: __("Payment"), size: "extra-large", fields: [{ fieldname: "html", fieldtype: "HTML" }] });
 		const $w = d.fields_dict.html.$wrapper;
+		// The whole dialog fits the window (D-351): only the bill's lines and the keypad part scroll
+		// inside, «إتمام الدفع» stays at the bottom. Narrow screens stack it and the dialog scrolls,
+		// the foot staying in sight.
+		d.$wrapper.addClass("rf-paydlg");
+		const fit = () => {
+			const root = $w.find(".rf-pay")[0];
+			const box = d.$wrapper.find(".modal-content")[0];
+			if (!root || !box) return;
+			root.style.maxHeight = "";
+			if (window.matchMedia("(max-width: 900px)").matches) return;
+			const chrome = box.offsetHeight - root.offsetHeight;
+			const margin = 2 * Math.min(Math.max(box.getBoundingClientRect().top, 8), 16);
+			root.style.maxHeight = `${Math.max(window.innerHeight - margin - chrome, 360)}px`;
+		};
+		const fit_ns = `resize.rfpay${frappe.utils.get_random(6)}`;
 		const where = o.order_type === "Dine In" ? __("Table {0}", [esc(o.resto_table)], "Resto") : __(o.order_type, null, "Resto");
 		d.set_title(`${lines ? __("Pay Selected Items") : __("Payment")} · ${esc(o.name)}`);
 		const items = bill.items
@@ -4971,11 +4986,12 @@ class RestoFloor {
 						<div class="rf-ptile rf-rest"><span></span><b></b></div></div>
 				</section>
 				<section class="rf-pkeys">
+					<div class="rf-pscroll">
 					<div class="rf-plabel rf-muted">${__("Paid From", null, "Resto Payment")}</div>
 					<div class="rf-pmodes" role="radiogroup" aria-label="${esc(__("Paid From", null, "Resto Payment"))}">${modes
 						.map((m, i) => `<button class="rf-mth" role="radio" data-m="${i}"><span class="rf-mname">${esc(__(m.mode_of_payment))}</span><small></small></button>`)
 						.join("")}</div>
-					<div><span class="rf-muted rf-plabel">${__("Quick Amounts")}</span><div class="rf-quicks"></div></div>
+					<div><span class="rf-muted rf-plabel rf-quicks-l">${__("Quick Amounts")}</span><div class="rf-quicks"></div></div>
 					<div class="rf-pinput">
 						<div class="rf-pentry"><span class="rf-pmode"></span><span class="rf-spacer"></span><b dir="ltr" class="rf-pval"></b></div>
 						<div class="rf-pad">
@@ -4988,6 +5004,8 @@ class RestoFloor {
 							</div>
 						</div>
 					</div>
+					</div>
+					<div class="rf-pfoot">
 					${bill.on_account_customer ? `<label class="rf-onacc" style="display:none"><input type="checkbox"> <span><b>${__("The Rest on Account", null, "Resto Payment")}</b><small>${__("Leave the rest on the account of {0}", [esc(bill.on_account_customer_name || bill.on_account_customer)])}</small></span></label>` : ""}
 					${o.order_type === "Dine In" && this.floor.auto_free_table && o.items.some((x) => !["Served", "Void"].includes(x.kitchen_status)) ? `<div class="rf-warn rf-pwarn">⚠ ${__("Some dishes are not served yet: the table stays taken until it is freed (Free the Table).")}</div>` : ""}
 					<div class="rf-pnote rf-muted"></div>
@@ -4995,8 +5013,8 @@ class RestoFloor {
 						<button class="rf-btn rf-lg" data-p="exact"><span>${__("Exact Amount in Cash")}</span><kbd dir="ltr">Enter</kbd></button>
 						<button class="rf-btn rf-btn-p rf-lg rf-pdone" data-p="done"></button>
 					</div>
-					${free_btn ? `<button class="rf-btn rf-lg rf-pfree" data-p="done_free">${ICON.served}<span>${__("Pay and Free the Table")}</span></button>` : ""}
-					${lines ? "" : `<button class="rf-btn rf-sm rf-psplit" data-p="split">${__("Split by Items")}</button>`}
+					${free_btn || !lines ? `<div class="rf-pmore">${free_btn ? `<button class="rf-btn rf-pfree" data-p="done_free">${ICON.served}<span>${__("Pay and Free the Table")}</span></button>` : ""}${lines ? "" : `<button class="rf-btn rf-psplit" data-p="split">${__("Split by Items")}</button>`}</div>` : ""}
+					</div>
 				</section>
 			</div>`);
 
@@ -5202,8 +5220,14 @@ class RestoFloor {
 		});
 		draw();
 		this._paying = true;
-		d.$wrapper.on("hidden.bs.modal", () => (this._paying = false));
+		d.$wrapper.on("hidden.bs.modal", () => {
+			this._paying = false;
+			$(window).off(fit_ns);
+		});
+		d.$wrapper.on("shown.bs.modal", fit);
+		$(window).on(fit_ns, frappe.utils.debounce(fit, 100));
 		d.show();
+		fit();
 		setTimeout(() => d.$wrapper.find(".modal-content").attr("tabindex", -1).trigger("focus"), 200);
 	}
 
@@ -5692,11 +5716,12 @@ class RestoFloor {
 		}
 
 		/* payment */
+		.rf-paydlg .modal-dialog { margin-top:12px; margin-bottom:12px; }
 		.rf-root.rf-pay { min-height:0; background:transparent; display:flex; gap:0; margin:-4px; }
-		.rf-pbill { width:380px; flex-shrink:0; background:var(--rf-soft); border-inline-end:1px solid var(--rf-line); display:flex; flex-direction:column; padding:16px; gap:12px; border-radius:12px; }
+		.rf-pbill { width:380px; flex-shrink:0; min-height:0; background:var(--rf-soft); border-inline-end:1px solid var(--rf-line); display:flex; flex-direction:column; padding:16px; gap:12px; border-radius:12px; }
 		.rf-pcust { display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-height:48px; padding:8px 12px; background:var(--rf-acc-soft); color:var(--rf-acc-ink); border-radius:12px; }
 		.rf-pcust .rf-btn { background:var(--rf-card); }
-		.rf-plines { flex:1; min-height:200px; max-height:46vh; overflow:auto; background:var(--rf-card); border:1px solid var(--rf-line); border-radius:12px; display:flex; flex-direction:column; font-size:14px; }
+		.rf-plines { flex:1; min-height:120px; overflow:auto; background:var(--rf-card); border:1px solid var(--rf-line); border-radius:12px; display:flex; flex-direction:column; font-size:14px; }
 		.rf-prow { display:flex; padding:10px 12px; border-bottom:1px solid var(--rf-line2); gap:8px; }
 		.rf-ptot { padding:10px 12px; border-top:1px solid var(--rf-line); }
 		.rf-ptiles { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:10px; }
@@ -5706,9 +5731,13 @@ class RestoFloor {
 		.rf-ptile.b { background:var(--rf-card); color:var(--rf-ink2); border:1px solid var(--rf-line); }
 		.rf-ptile.g { background:var(--rf-green-soft); color:var(--rf-green-ink); } .rf-ptile.g b { font-size:28px; }
 		.rf-ptile.r { background:var(--rf-amber-soft); color:var(--rf-amber-ink); }
-		.rf-pkeys { flex:1; min-width:0; display:flex; flex-direction:column; gap:14px; padding:16px 20px; }
+		.rf-pkeys { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; gap:12px; padding:16px 20px; }
+		.rf-pscroll { flex:1 1 auto; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:12px; margin:-4px; padding:4px; }
+		.rf-pfoot { flex-shrink:0; display:flex; flex-direction:column; gap:10px; }
+		.rf-pmore { display:flex; gap:10px; flex-wrap:wrap; }
+		.rf-pmore .rf-btn { min-height:44px; flex:1 1 0; justify-content:center; }
 		.rf-pmodes { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:8px; margin-top:-6px; }
-		.rf-mth { min-height:64px; border-radius:10px; border:1.5px solid var(--rf-strong); background:var(--rf-card); color:var(--rf-ink); font-weight:700; font-size:15px; font-family:inherit;
+		.rf-mth { min-height:56px; border-radius:10px; border:1.5px solid var(--rf-strong); background:var(--rf-card); color:var(--rf-ink); font-weight:700; font-size:15px; font-family:inherit;
 			display:flex; flex-direction:column; align-items:flex-start; justify-content:center; gap:2px; padding:8px 12px; text-align:start; cursor:pointer; }
 		.rf-mth small { font-size:12px; font-weight:400; color:var(--rf-muted); min-height:16px; }
 		.rf-mth small.rf-mamt { font-size:15px; font-weight:800; color:var(--rf-ink); direction:ltr; unicode-bidi:isolate; }
@@ -5724,7 +5753,7 @@ class RestoFloor {
 		.rf-pad { display:flex; gap:14px; }
 		.rf-keys { flex:1; display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; }
 		.rf-kside { width:170px; display:flex; flex-direction:column; gap:8px; }
-		.rf-k { min-height:52px; border-radius:10px; border:1px solid var(--rf-line); font-family:inherit; background:var(--rf-card); color:var(--rf-ink); font-size:22px; font-weight:800; cursor:pointer; }
+		.rf-k { min-height:clamp(44px, 6.2vh, 52px); border-radius:10px; border:1px solid var(--rf-line); font-family:inherit; background:var(--rf-card); color:var(--rf-ink); font-size:22px; font-weight:800; cursor:pointer; }
 		.rf-k:active, .rf-qa:active, .rf-mth:active { transform:scale(.97); }
 		.rf-kdel { color:var(--rf-red); } .rf-kclr { font-size:17px; color:var(--rf-acc-ink); }
 		.rf-kadd { flex:1; background:var(--rf-soft); border-color:var(--rf-strong); color:var(--rf-ink); font-size:18px; }
@@ -5740,12 +5769,28 @@ class RestoFloor {
 		.rf-pacts .rf-btn { min-height:56px; }
 		.rf-pacts kbd { height:24px; padding:0 8px; border-radius:6px; background:var(--rf-soft); color:var(--rf-ink2); font-size:12px; display:flex; align-items:center; box-shadow:none; }
 		.rf-pdone { font-size:17px; }
-		.rf-pfree { width:100%; margin-top:8px; justify-content:center; }
-		.rf-psplit { align-self:flex-start; }
+		.rf-pfree { font-weight:700; }
 		.rf-paidmsg { font-size:16px; display:flex; flex-direction:column; gap:8px; }
 		.rf-paidchg { font-size:22px; }
 		@media (max-width: 1100px) { .rf-pmodes { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
-		@media (max-width: 900px) { .rf-root.rf-pay { flex-direction:column; } .rf-pbill { width:auto; } .rf-quicks { grid-template-columns:repeat(2, minmax(0, 1fr)); } }
+		@media (max-width: 900px) {
+			.rf-root.rf-pay { flex-direction:column; } .rf-pbill { width:auto; } .rf-quicks { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+			.rf-plines { max-height:30vh; } .rf-pscroll { overflow:visible; }
+			.rf-pfoot { position:sticky; bottom:0; z-index:1; background:var(--rf-card); margin:0 -20px -16px; padding:10px 20px 16px; border-top:1px solid var(--rf-line); }
+		}
+		/* Short windows (a laptop at 768): tighter, still 44px and more to press. */
+		@media (max-height: 760px) and (min-width: 901px) {
+			.rf-pbill { padding:12px; gap:8px; } .rf-pcust { min-height:44px; padding:6px 10px; }
+			.rf-ptile { padding:8px 10px; } .rf-ptile b { font-size:20px; } .rf-ptile.g b { font-size:22px; }
+			.rf-pkeys { padding:10px 14px; gap:6px; } .rf-pscroll, .rf-pfoot { gap:6px; }
+			.rf-plabel { margin-bottom:2px; font-size:12px; } .rf-pmodes { margin-top:0; }
+			/* The quick amounts explain themselves (the first says «بالضبط»): their label goes. */
+			.rf-quicks-l { display:none; }
+			.rf-mth { min-height:44px; padding:2px 10px; } .rf-qa { min-height:44px; }
+			.rf-pentry { height:44px; } .rf-pval { font-size:22px; }
+			.rf-keys, .rf-kside { gap:6px; } .rf-onacc { min-height:44px; padding:2px 12px; }
+			.rf-pacts .rf-btn { min-height:48px; } .rf-pmore .rf-btn { min-height:44px; }
+		}
 		/* invoices (D-215) */
 		.rf-inv { flex:1; min-height:0; display:flex; gap:16px; padding:0 16px 16px; }
 		.rf-inv-l { flex:1.15; min-width:0; display:flex; flex-direction:column; gap:10px; }
