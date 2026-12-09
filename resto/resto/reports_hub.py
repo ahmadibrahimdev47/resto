@@ -17,9 +17,16 @@ GROUPS = (
 			("Resto Menu Engineering", "Which dishes sell well and earn well, and which need a rethink?"),
 			("Resto Demand Patterns", "Which dishes sell on which days and at which hours?"),
 			("Resto Table Analysis", "How busy are the tables, and how long do guests stay?"),
-			("Resto Customer Insights", "Who are the regular customers, and how much do they spend?"),
 			("Resto Kitchen Times", "How long does the kitchen take to get the orders out?"),
 			("Resto Voids and Discounts", "What was voided, discounted or given free, and by whom?"),
+		),
+	),
+	(
+		# D-323: managers only (the reports' roles), the base for loyalty later.
+		"Who Are Our Customers?",
+		(
+			("Resto Returning Customers", "How many customers came back, day by day?"),
+			("Resto Customer Insights", "Who are our customers: visits, what they paid, first and last visit?"),
 		),
 	),
 	(
@@ -68,6 +75,8 @@ KEYWORDS = {
 	"Resto Shifts Register": "drawer cash shift difference",
 	"Resto Main Accounts": "drawer safe bank cash",
 	"Accounts Payable Summary": "supplier dues owed",
+	"Resto Returning Customers": "customers regulars new loyalty",
+	"Resto Customer Insights": "customers phone visits spending",
 }
 
 
