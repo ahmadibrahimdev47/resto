@@ -11,8 +11,23 @@ app_license = "Proprietary"
 # erp_enhancements: the Almarai font, the Arabic of Frappe/ERPNext's own texts and generic desk fixes.
 required_apps = ["erpnext", "erp_enhancements"]
 
-# The late-backup bar.
-app_include_css = "/assets/resto/css/resto.css"
+
+def _versioned(path):
+	"""The asset path with a hash of its content: nginx tells browsers to keep /assets for a year, so a
+	plain path keeps an old copy after an update. A new content is a new URL (D-349)."""
+	import hashlib
+	import os
+
+	local = os.path.join(os.path.dirname(__file__), "public", path.split("/", 3)[3])
+	try:
+		with open(local, "rb") as f:
+			return f"{path}?v={hashlib.md5(f.read(), usedforsecurity=False).hexdigest()[:10]}"
+	except OSError:
+		return path
+
+
+# The design tokens and shared desk styles; versioned so every change reaches browsers at once.
+app_include_css = _versioned("/assets/resto/css/resto.css")
 # Shared desk JS (Recipe Status dialog, food cost colors) as a bundle: every build gets a new
 # hashed URL, so browsers never keep running an old copy.
 app_include_js = "resto.bundle.js"
