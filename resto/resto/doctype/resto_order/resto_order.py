@@ -389,11 +389,13 @@ class RestoOrder(Document):
 		allowed = flt(base * limit / 100, self.precision("discount_amount"))
 		if discount > allowed + 0.005:
 			percent = flt(discount / base * 100 if base else 100, 2)
-			ask = self.flags.resto_approval
-			if ask:
-				# A manager approved it with their PIN on this screen (D-204), for this discount.
-				from resto.resto import approval
+			from resto.resto import approval
 
+			ask = self.flags.resto_approval
+			if ask or not approval.pin_required():
+				# A manager approved it with their PIN on this screen (D-204), or Resto Settings asks
+				# for no PIN (D-312, D-348): it goes through as the line discount does, logged with who.
+				ask = ask or {}
 				approval.approve("discount", f"{self.name}: {percent}%", discount, ask.get("approver"), ask.get("pin"), self.discount_reason)
 				# Approved as this amount: a percentage would grow with every item added after.
 				self.discount_percentage = 0

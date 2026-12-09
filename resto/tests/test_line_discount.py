@@ -76,6 +76,36 @@ class TestLineDiscount(IntegrationTestCase):
 		row = self.line(order, "DISH-FRIES")
 		self.assertEqual((flt(row.line_discount_percentage), flt(row.amount), row.line_discount_by), (0, 400, None))
 
+	def test_with_the_pin_off_the_order_discount_goes_through_as_the_line_discount(self):
+		# D-348: «Ask for the Manager's PIN» off lets both discounts above the limit through, logged.
+		order = self.order(("DISH-FRIES", 10))  # 400
+		kept = frappe.db.get_single_value("Resto Settings", "require_manager_pin")
+		try:
+			frappe.db.set_single_value("Resto Settings", "require_manager_pin", 1)
+			frappe.clear_document_cache("Resto Settings", "Resto Settings")
+			frappe.set_user(CASHIER)
+			self.assertRaises(frappe.PermissionError, floor.apply_discount, order, 20)  # the PIN on: refused
+			frappe.set_user("Administrator")
+			frappe.db.set_single_value("Resto Settings", "require_manager_pin", 0)
+			frappe.clear_document_cache("Resto Settings", "Resto Settings")
+			frappe.set_user(CASHIER)
+			floor.apply_discount(order, 20)
+			self.assertEqual(flt(frappe.db.get_value("Resto Order", order, "discount_amount")), 80)
+			line = self.line(order, "DISH-FRIES").name
+			floor.set_line_discount(order, line, 15)
+			frappe.set_user("Administrator")
+			logs = frappe.get_all(
+				"Resto Approval Log", filters={"reference": ("like", f"{order}%"), "result": "Approved"}, fields=["approver", "details"]
+			)
+			self.assertGreaterEqual(len(logs), 2)  # the order's, then the line's (and the order's again on the smaller base)
+			for log in logs:
+				self.assertEqual(log.approver, CASHIER)
+				self.assertIn("No PIN asked", log.details)
+		finally:
+			frappe.set_user("Administrator")
+			frappe.db.set_single_value("Resto Settings", "require_manager_pin", kept)
+			frappe.clear_document_cache("Resto Settings", "Resto Settings")
+
 	def test_a_dish_given_free_issues_its_stock_and_posts_exactly(self):
 		# The burger's doneness is required (fixtures); its extra cheese is a priced option, free with it.
 		mods = [{"group": "Doneness", "option": "Medium"}, {"group": "Extras", "option": "Extra Cheese"}]
