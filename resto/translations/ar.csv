@@ -2489,3 +2489,7 @@
 "For Sales Invoice","لفاتورة المبيعات",""
 "Allow Negative Stock for Packaging","السماح بالمخزون السالب لمواد التغليف",""
 "Lets a bill take packaging and consumables (the packaging item group, the recipes' packaging rows and the automatic consumables) below zero when none is left in any store, so the cashier is never stopped for a box. Their cost is taken at the last valuation rate until the purchase is recorded; «لوحة اليوم» lists every item below zero. Food and raw materials stay blocked.","يسمح للفاتورة بصرف مواد التغليف والمستهلكات (مجموعة مواد التغليف، وصفوف التغليف في الوصفات، والمستهلكات التلقائية) بالسالب إذا لم يبقَ منها شيء في أي مخزن، فلا يتوقف الكاشير بسبب علبة. تُحسب تكلفتها بآخر سعر تقييم حتى تُسجَّل المشتريات. يبقى الطعام والخامات ممنوعة من السالب.",""
+"Items with a balance below zero: {0}. Record their purchase into the store so their cost is right.","أصناف رصيدها بالسالب: {0}. سجِّل شراءها إلى المخزن لتصحّ تكلفتها.",""
+"Packaging or consumables out of stock in the kitchen: {0}. Bills take them below zero, at the last valuation rate, until they are received.","مواد تغليف أو مستهلكات نفدت من المطبخ: {0}. تصرفها الفواتير بالسالب بآخر سعر تقييم حتى تُستلَم.",""
+"Items with a balance below zero: {0}","أصناف رصيدها بالسالب: {0}","Resto Today"
+"{0}. Record their purchase into the store","{0}. سجِّل شراءها إلى المخزن","Resto Today"

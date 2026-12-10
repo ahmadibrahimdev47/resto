@@ -248,6 +248,10 @@ def sync_negative_stock(codes=None):
 		filters={"name": ("in", list(codes)), "is_stock_item": 1, "allow_negative_stock": 0 if on else 1},
 		pluck="name",
 	)
+	if not on and cint(get_settings().get("prepared_allow_negative")):
+		# A prepared ingredient keeps its own setting.
+		prepared = set(frappe.get_all("Resto Recipe", filters={"recipe_type": "Prepared Ingredient", "item": ("in", changed)}, pluck="item")) if changed else set()
+		changed = [c for c in changed if c not in prepared]
 	for code in changed:
 		frappe.db.set_value("Item", code, "allow_negative_stock", int(on), update_modified=False)
 	return len(changed)
@@ -308,8 +312,9 @@ def check_stock(si, throw=True):
 		name = frappe.bold(frappe.get_cached_value("Item", item, "item_name") or item)
 		other = _stock_elsewhere(item, warehouse, si.get("company"))
 		# Held in another store: moved over first, even for an item that may go below zero (D-356):
-		# the stock is there, so the cost is the real one.
-		short = _transfer_qty(item, max(qty - max(have, 0), 0) if negative else qty - have)
+		# the stock is there, so the cost is the real one. A kitchen already below zero is brought
+		# back to zero with it.
+		short = _transfer_qty(item, qty - have)
 		if other and auto and flt(other.actual_qty) + EPS >= short:
 			si.flags.resto_transfers.append(
 				frappe._dict(item_code=item, s_warehouse=other.warehouse, t_warehouse=warehouse, qty=short)

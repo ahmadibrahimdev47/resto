@@ -47,6 +47,7 @@ class SetupCheck:
 			self.check_prepared,
 			self.check_kitchen_stock,
 			self.check_packaging,
+			self.check_below_zero,
 			self.check_cash_purchase,
 			self.check_staff_meal,
 			self.check_staff_advance,
@@ -485,6 +486,21 @@ class SetupCheck:
 		else:
 			self.ok(area, _("All dish ingredients have stock in the kitchen"))
 
+	def check_below_zero(self):
+		"""Items below zero in a store (D-356): taken by bills and never received."""
+		from resto.resto.today import below_zero_items
+
+		if not self.s.company:
+			return
+		rows = below_zero_items(self.s.company)
+		if rows:
+			self.warn(
+				_("Stock"),
+				_("Items with a balance below zero: {0}. Record their purchase into the store so their cost is right.").format(
+					short(sorted({f"{r.item_code} ({r.warehouse})" for r in rows}))
+				),
+			)
+
 	def check_packaging(self):
 		"""Packaging and automatic consumables (D-217, D-224): billable, in stock in the kitchen and
 		nowhere else, and the dishes without any."""
@@ -529,7 +545,14 @@ class SetupCheck:
 			)
 			in_kitchen = {r.item_code: flt(r.actual_qty) for r in stock if r.warehouse == warehouse}
 			empty = sorted(i for i in items if in_kitchen.get(i, 0) <= 0)
-			if empty:
+			from resto.resto.packaging import packaging_negative_on
+
+			if empty and packaging_negative_on():
+				self.warn(
+					area,
+					_("Packaging or consumables out of stock in the kitchen: {0}. Bills take them below zero, at the last valuation rate, until they are received.").format(short(empty)),
+				)
+			elif empty:
 				self.warn(
 					area,
 					_("Packaging or consumables out of stock in the kitchen: {0}. Bills that take them are refused until they are received.").format(short(empty)),

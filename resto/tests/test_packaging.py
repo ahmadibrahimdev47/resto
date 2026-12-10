@@ -146,6 +146,7 @@ class TestPackaging(IntegrationTestCase):
 			("Selling Settings", "validate_selling_price"): frappe.db.get_single_value("Selling Settings", "validate_selling_price"),
 			("Stock Settings", "allow_negative_stock"): frappe.db.get_single_value("Stock Settings", "allow_negative_stock"),
 			("Resto Settings", "auto_transfer_shortage"): frappe.db.get_single_value("Resto Settings", "auto_transfer_shortage"),
+			("Resto Settings", "packaging_allow_negative"): frappe.db.get_single_value("Resto Settings", "packaging_allow_negative"),
 		}
 		self._rows = [
 			{f: r.get(f) for f in ("item_code", "qty", "basis", "can_add_more", "dine_in", "takeaway", "delivery")}
@@ -156,7 +157,11 @@ class TestPackaging(IntegrationTestCase):
 		frappe.db.set_single_value("Stock Settings", "allow_negative_stock", 0)
 		# The refusals below are tested with the automatic transfer (D-355) off; its own tests turn it on.
 		frappe.db.set_single_value("Resto Settings", "auto_transfer_shortage", 0)
+		# And with packaging kept from going below zero (D-356): its own tests turn it on.
+		frappe.db.set_single_value("Resto Settings", "packaging_allow_negative", 0)
+		frappe.clear_document_cache("Resto Settings", "Resto Settings")
 		self.consumables(STANDARD)
+		packaging.sync_negative_stock()
 		for name in frappe.get_all("Resto Order", filters={"status": ("in", ("Open", "Bill Requested"))}, pluck="name"):
 			frappe.db.set_value("Resto Order", name, "status", "Cancelled")
 
@@ -164,7 +169,9 @@ class TestPackaging(IntegrationTestCase):
 		frappe.set_user("Administrator")
 		for (doctype, field), value in self._kept.items():
 			frappe.db.set_single_value(doctype, field, value)
+		frappe.clear_document_cache("Resto Settings", "Resto Settings")
 		self.consumables(self._rows)
+		packaging.sync_negative_stock()
 
 	def consumables(self, rows):
 		settings = frappe.get_single("Resto Settings")
@@ -363,6 +370,63 @@ class TestPackaging(IntegrationTestCase):
 		self.assertIn("Pack Short", floor.get_bill(order)["stock_warning"] or "")
 		with self.assertRaises(frappe.ValidationError):
 			self.pay(order)
+
+	def allow_packaging_negative(self):
+		frappe.db.set_single_value("Resto Settings", "packaging_allow_negative", 1)
+		frappe.clear_document_cache("Resto Settings", "Resto Settings")
+		# Here PACK-SHORT is a dish part; the setting is applied to it as to a packaging item.
+		packaging.sync_negative_stock({"PACK-SHORT"})
+		self.assertTrue(frappe.db.get_value("Item", "PACK-SHORT", "allow_negative_stock"))
+
+	def test_packaging_allowed_below_zero_is_still_moved_over_first(self):
+		# D-356: the stock is in the main store, so it is moved, not taken below zero.
+		self.auto_transfer_dish("DISH-BOXNEGMOVE", 50)
+		self.allow_packaging_negative()
+		order = self.order("Takeaway", ("DISH-BOXNEGMOVE", 1))
+		self.assertIn("Pack Short", floor.get_bill(order)["stock_transfer"] or "")
+		si, _bill = self.pay(order)
+		self.assertTrue(frappe.db.exists("Stock Entry", {"resto_sales_invoice": si.name, "resto_auto_transfer": 1, "docstatus": 1}))
+		self.assertGreaterEqual(fx.bin_qty("PACK-SHORT") + 1e-6, 0)
+		self.assert_exact(si)
+
+	def test_packaging_no_store_holds_goes_below_zero_and_is_listed(self):
+		# D-356: no store can cover it, so the bill goes through and the kitchen goes below zero;
+		# «لوحة اليوم» and the setup check list it.
+		self.auto_transfer_dish("DISH-BOXNEG", 0)
+		self.allow_packaging_negative()
+		dishes = int(fx.bin_qty("PACK-SHORT", fx.MAIN)) + int(max(fx.bin_qty("PACK-SHORT"), 0)) + 10
+		order = self.order("Takeaway", ("DISH-BOXNEG", dishes))
+		bill = floor.get_bill(order)
+		self.assertIsNone(bill["stock_warning"])
+		self.assertIsNone(bill["stock_transfer"])
+		si, _bill = self.pay(order)
+		self.assertFalse(frappe.db.exists("Stock Entry", {"resto_sales_invoice": si.name}))
+		kitchen = fx.bin_qty("PACK-SHORT")
+		self.assertLess(kitchen, 0)
+		try:
+			from resto.resto import today
+
+			rows = today.below_zero(fx.COMPANY)
+			self.assertEqual(len(rows), 1)
+			self.assertIn("Pack Short", rows[0]["note"])
+			self.assertEqual(rows[0]["link"]["new"], "Purchase Invoice")
+		finally:
+			# Leave the kitchen at zero for the other tests.
+			fx.receive(fx.KITCHEN, [("PACK-SHORT", -kitchen, 1)])
+
+	def test_turning_packaging_below_zero_off_touches_only_packaging(self):
+		fx.item("FOOD-NEGKEEP", group="Resto Food")
+		frappe.db.set_value("Item", "FOOD-NEGKEEP", "allow_negative_stock", 1)
+		self.consumables([*STANDARD, row("PACK-SHORT", 1)])
+		frappe.db.set_single_value("Resto Settings", "packaging_allow_negative", 1)
+		frappe.clear_document_cache("Resto Settings", "Resto Settings")
+		packaging.sync_negative_stock()
+		self.assertTrue(frappe.db.get_value("Item", "PACK-SHORT", "allow_negative_stock"))
+		frappe.db.set_single_value("Resto Settings", "packaging_allow_negative", 0)
+		frappe.clear_document_cache("Resto Settings", "Resto Settings")
+		packaging.sync_negative_stock()
+		self.assertFalse(frappe.db.get_value("Item", "PACK-SHORT", "allow_negative_stock"))
+		self.assertTrue(frappe.db.get_value("Item", "FOOD-NEGKEEP", "allow_negative_stock"))
 
 	def test_a_dish_with_its_parts_in_stock_has_no_warning(self):
 		order = self.order("Takeaway", ("DISH-BOXED", 1))

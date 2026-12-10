@@ -355,6 +355,9 @@ class RestoToday {
 		} else if (link.list) {
 			frappe.route_options = link.filters;
 			frappe.set_route("List", link.list);
+		} else if (link.new) {
+			// A new document, as a purchase for the items below zero (D-356).
+			frappe.new_doc(link.new, link.values || {});
 		} else if (link.page) {
 			// One order of the floor opens on it (D-326).
 			if (link.order) frappe.route_options = { resto_order: link.order };

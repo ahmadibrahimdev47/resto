@@ -322,7 +322,7 @@ def get_attention(company=None):
 		return None
 	company = company or default_company()
 	now = now_datetime()
-	rows = long_tables(company, now) + late_tickets(now) + unpaid_bills(company, now) + prep_run_out() + auto_transfers(company, now)
+	rows = long_tables(company, now) + late_tickets(now) + unpaid_bills(company, now) + prep_run_out() + auto_transfers(company, now) + below_zero(company)
 	return {"rows": rows, "reorder": reorder_items(company) if reorder_in_attention() else None}
 
 
@@ -521,6 +521,50 @@ def auto_transfers(company, now):
 			),
 			"minutes": None,
 			"link": list_link("Stock Entry", {"resto_auto_transfer": 1, "docstatus": 1, "company": company}),
+		}
+	]
+
+
+def below_zero_items(company):
+	"""Stock items below zero in a store of the company (D-356): what a bill took that was never
+	received. Prepared ingredients are left out: they go below zero by design until their prep is
+	posted (D-328 has their own row)."""
+	settings = get_settings()
+	prepared = ""
+	values = [company]
+	bounds = frappe.db.get_value("Item Group", settings.prepared_item_group, ["lft", "rgt"]) if settings.get("prepared_item_group") else None
+	if bounds:
+		prepared = """and i.item_group not in (select name from `tabItem Group` where lft >= %s and rgt <= %s)"""
+		values += list(bounds)
+	return frappe.db.sql(
+		f"""select b.item_code, i.item_name, b.warehouse, b.actual_qty, i.stock_uom from `tabBin` b
+		join `tabWarehouse` w on w.name = b.warehouse
+		join `tabItem` i on i.name = b.item_code
+		where w.company = %s and b.actual_qty < 0 {prepared}
+		order by b.actual_qty""",
+		values,
+		as_dict=True,
+	)
+
+
+def below_zero(company):
+	"""The board's row for the items below zero (D-356): the safety net of packaging allowed below
+	zero, so a missing purchase is never hidden. It opens a new purchase invoice."""
+	rows = below_zero_items(company)
+	if not rows:
+		return []
+	shown = [
+		"{0} ({1}): {2} {3}".format(r.item_name or r.item_code, r.warehouse, flt(r.actual_qty, 3), _(r.stock_uom)) for r in rows[:5]
+	]
+	return [
+		{
+			"kind": "negative",
+			"title": _("Items with a balance below zero: {0}", context="Resto Today").format(len(rows)),
+			"note": _("{0}. Record their purchase into the store", context="Resto Today").format(
+				"، ".join(shown) + ("…" if len(rows) > 5 else "")
+			),
+			"minutes": None,
+			"link": {"new": "Purchase Invoice", "values": {"company": company, "update_stock": 1}},
 		}
 	]
 

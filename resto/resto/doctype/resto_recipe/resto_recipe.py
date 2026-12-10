@@ -38,6 +38,7 @@ class RestoRecipe(Document):
 			self.set_item_negative_stock()
 		else:
 			self.sync_product_bundle()
+			self.set_packaging_negative_stock()
 
 		self.update_parent_recipes()
 
@@ -284,6 +285,14 @@ class RestoRecipe(Document):
 			return
 		if not frappe.db.get_value("Item", self.item, "allow_negative_stock"):
 			frappe.db.set_value("Item", self.item, "allow_negative_stock", 1)
+
+	def set_packaging_negative_stock(self):
+		"""Its packaging rows may go below zero while Resto Settings allows it (D-356)."""
+		from resto.resto.packaging import packaging_negative_on, sync_negative_stock
+
+		codes = {row.item_code for row in self.get("packaging") or [] if row.item_code}
+		if codes and packaging_negative_on():
+			sync_negative_stock(codes)
 
 	def sync_product_bundle(self):
 		"""Keep a flat Product Bundle equal to this dish's components."""
