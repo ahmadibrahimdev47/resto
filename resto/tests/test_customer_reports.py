@@ -52,7 +52,7 @@ class TestCustomerReports(IntegrationTestCase):
 		frappe.db.set_value("Sales Invoice", r["sales_invoice"], "posting_date", day, update_modified=False)
 		return frappe.get_doc("Sales Invoice", r["sales_invoice"])
 
-	def run(self, report, **filters):
+	def run_report(self, report, **filters):
 		columns, data, _m, _c, summary = report.execute({"company": fx.COMPANY, **filters})[:5]
 		return data, {s["label"]: s["value"] for s in summary}
 
@@ -66,21 +66,21 @@ class TestCustomerReports(IntegrationTestCase):
 
 	def test_returning_customers_by_day_and_month(self):
 		a0, a2, b2 = self.bills()
-		data, summary = self.run(returning, from_date=self.d2, to_date=self.d2, group_by="Day")
+		data, summary = self.run_report(returning, from_date=self.d2, to_date=self.d2, group_by="Day")
 		self.assertEqual(len(data), 1)
 		# The walk-in bill is not a customer: two customers, one new, one back.
 		self.assertEqual((data[0]["customers"], data[0]["new"], data[0]["returning"], data[0]["bills"]), (2, 1, 1, 2))
 		self.assertEqual(data[0]["returning_percent"], 50)
 		self.assertEqual((summary[frappe._("New Customers")], summary[frappe._("Returning Customers")]), (1, 1))
 
-		data, _s = self.run(returning, from_date=self.d0, to_date=self.d2, group_by="Day")
+		data, _s = self.run_report(returning, from_date=self.d0, to_date=self.d2, group_by="Day")
 		self.assertEqual([(d["from"], d["customers"], d["new"]) for d in data], [(self.d0, 1, 1), (self.d2, 2, 1)])
 		# A month with both visits: both customers are new in it.
-		data, _s = self.run(returning, from_date=self.d0, to_date=self.d2, group_by="Month")
+		data, _s = self.run_report(returning, from_date=self.d0, to_date=self.d2, group_by="Month")
 		if self.d0.month == self.d2.month:
 			self.assertEqual((data[0]["customers"], data[0]["new"], data[0]["returning"]), (2, 2, 0))
 		for group in ("Week", "Shift"):
-			self.run(returning, from_date=self.d0, to_date=self.d2, group_by=group)
+			self.run_report(returning, from_date=self.d0, to_date=self.d2, group_by=group)
 
 	def test_a_bill_after_midnight_counts_for_the_business_day(self):
 		kept = frappe.db.get_single_value("Resto Settings", "business_day_start_hour")
@@ -90,7 +90,7 @@ class TestCustomerReports(IntegrationTestCase):
 			late = self.visit("T1", self.second, self.d2)
 			# Opened at 2 at night on the day after: still the business day d2.
 			frappe.db.set_value("Resto Order", late.resto_order, "opened_at", f"{add_days(self.d2, 1)} 02:00:00", update_modified=False)
-			data, _s = self.run(returning, from_date=self.d2, to_date=self.d2)
+			data, _s = self.run_report(returning, from_date=self.d2, to_date=self.d2)
 			self.assertEqual((data[0]["customers"], data[0]["new"]), (1, 1))
 		finally:
 			frappe.db.set_single_value("Resto Settings", "business_day_start_hour", kept)
@@ -98,7 +98,7 @@ class TestCustomerReports(IntegrationTestCase):
 
 	def test_customer_details(self):
 		a0, a2, b2 = self.bills()
-		data, summary = self.run(insights, from_date=self.d0, to_date=self.d2)
+		data, summary = self.run_report(insights, from_date=self.d0, to_date=self.d2)
 		rows = {d["customer"]: d for d in data}
 		self.assertEqual(set(rows), {self.first, self.second})
 		a = rows[self.first]
@@ -109,12 +109,12 @@ class TestCustomerReports(IntegrationTestCase):
 		# The most paid first.
 		self.assertEqual(data[0]["customer"], self.first)
 		# Only d2: the first customer is returning, first seen on d0.
-		data, _s = self.run(insights, from_date=self.d2, to_date=self.d2)
+		data, _s = self.run_report(insights, from_date=self.d2, to_date=self.d2)
 		a = next(d for d in data if d["customer"] == self.first)
 		self.assertEqual((a["visits"], a["first_visit"], a["is_new"]), (1, self.d0, 0))
 		self.assertEqual(a["order_type"], frappe._("Takeaway", context="Resto"))
 		b = next(d for d in data if d["customer"] == self.second)
 		self.assertEqual((b["is_new"], b["order_type"]), (1, frappe._("Dine In", context="Resto")))
 		# The walk-in customer only when asked for.
-		data, _s = self.run(insights, from_date=self.d2, to_date=self.d2, include_walk_in=1)
+		data, _s = self.run_report(insights, from_date=self.d2, to_date=self.d2, include_walk_in=1)
 		self.assertIn(self.walk_in, {d["customer"] for d in data})
