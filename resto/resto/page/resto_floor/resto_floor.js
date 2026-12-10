@@ -1402,19 +1402,20 @@ class RestoFloor {
 			// The one tap that matters most first (D-354): served, or handed over; then the steps
 			// before it, the current one marked.
 			if (state !== "Served") {
-				acts.push([`${ICON.served}<span>${this.kitchen_state_label("Served", o)}</span>`, () => this.set_kitchen_state("Served", o, state), "rf-menu-serve"]);
+				acts.push([`${ICON.served}<span>${this.kitchen_state_label("Served", o)}</span>`, () => this.card_busy(o, () => this.set_kitchen_state("Served", o, state)), "rf-menu-serve"]);
 			}
 			for (const v of RestoFloor.KITCHEN_STATES) {
 				if (v === "Served" && state !== "Served") continue;
-				acts.push([`${v === state ? "● " : ""}${this.kitchen_state_label(v, o)}`, () => this.set_kitchen_state(v, o, state)]);
+				acts.push([`${v === state ? "● " : ""}${this.kitchen_state_label(v, o)}`, () => this.card_busy(o, () => this.set_kitchen_state(v, o, state))]);
 			}
 		} else if (!this.floor.kitchen_printers_only && cint(o.ready_count) && (r.waiter || r.cashier || r.manager)) {
 			acts.push([
 				`${ICON.served}<span>${__("Mark Served")} · ${__("{0} ready", [fmt_qty(o.ready_qty || o.ready_count)], "Resto")}</span>`,
-				async () => {
-					await call("mark_served", { order: o.name }, true);
-					this.after_card_change(o);
-				},
+				() =>
+					this.card_busy(o, async () => {
+						await call("mark_served", { order: o.name }, true);
+						await this.after_card_change(o);
+					}),
 				"rf-menu-serve",
 			]);
 		}
@@ -1442,6 +1443,28 @@ class RestoFloor {
 		if (flt(o.ready_qty)) return "Ready";
 		// Every sent dish served, the rest not sent yet.
 		return cint(o.served_lines) ? "Served" : null;
+	}
+
+	// A change made from a card (D-358): the card dims with a spinner at once, and another tap on it
+	// is ignored until the server answered and the floor is drawn again (a slow server must not
+	// get the same change twice).
+	async card_busy(o, run) {
+		this._busy_cards = this._busy_cards || new Set();
+		if (this._busy_cards.has(o.name)) return;
+		this._busy_cards.add(o.name);
+		const mark = (on) =>
+			$(this.page.body)
+				.find(`[data-more="${CSS.escape(o.name)}"]`)
+				.closest(".rf-tbl, .rf-orow")
+				.toggleClass("rf-card-busy", on)
+				.attr("aria-busy", on ? "true" : null);
+		mark(true);
+		try {
+			await run();
+		} finally {
+			this._busy_cards.delete(o.name);
+			mark(false);
+		}
 	}
 
 	// After a change made from a card: the order again if it is the one open, else the floor.
@@ -4567,7 +4590,7 @@ class RestoFloor {
 			if (r && flt(r.unsent)) {
 				frappe.show_alert({ message: __("{0} dish(es) not sent to the kitchen yet", [fmt_qty(r.unsent)], "Resto Kitchen State"), indicator: "orange" }, 6);
 			}
-			this.after_card_change(o);
+			return this.after_card_change(o);
 		};
 		const r = await call("set_kitchen_state", { order: o.name, state, seen }, true);
 		if (r && r.done) return done(r);
@@ -5744,7 +5767,10 @@ class RestoFloor {
 		.rf-radio:has(input:checked) { border-color:var(--primary); background:var(--control-bg); }
 		.rf-tag.t-bill { background:var(--rf-purple-soft); color:var(--rf-purple-ink); vertical-align:middle; }
 		@keyframes rf-spin { to { transform:rotate(360deg); } }
-		.rf-busy svg { animation:rf-spin 1s linear infinite; } .rf-btn.rf-busy:disabled { opacity:.85; cursor:progress; }
+		.rf-busy svg { animation:rf-spin 1s linear infinite; }
+		.rf-card-busy { position:relative; pointer-events:none; cursor:progress; }
+		.rf-card-busy > * { opacity:.45; }
+		.rf-card-busy::after { content:""; position:absolute; inset-inline-start:50%; top:50%; width:26px; height:26px; margin:-13px; border:3px solid var(--rs-line); border-top-color:var(--rs-saffron); border-radius:50%; animation:rf-spin .8s linear infinite; } .rf-btn.rf-busy:disabled { opacity:.85; cursor:progress; }
 		.rf-hint { font-size:13px; color:var(--rf-muted); }
 		.rf-stp { display:flex; align-items:center; border:1px solid var(--rf-line); border-radius:10px; overflow:hidden; height:44px; }
 		.rf-stp button { width:44px; height:44px; border:0; background:var(--rf-card); color:var(--rf-ink); cursor:pointer; display:flex; align-items:center; justify-content:center; padding:0; }
