@@ -98,6 +98,7 @@
   "delivery_fee",
   "packaging_section",
   "consumables",
+  "auto_transfer_shortage",
   "discount_section",
   "waiter_discount_limit",
   "column_break_discount",
@@ -733,6 +734,13 @@
    "options": "Resto Consumable Item"
   },
   {
+   "default": "1",
+   "description": "A packaging, consumable or dish part short in the kitchen but held in another store of the company is moved over by itself when the bill is paid (a Material Transfer at the store's valuation, listed on the Today board), so the cashier is never stopped. Off: the bill is refused until someone moves it.",
+   "fieldname": "auto_transfer_shortage",
+   "fieldtype": "Check",
+   "label": "Move a Kitchen Shortage Over by Itself"
+  },
+  {
    "fieldname": "discount_section",
    "fieldtype": "Section Break",
    "label": "Discount Limits"
@@ -865,7 +873,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 10:00:00.000000",
+ "modified": "2026-12-10 00:44:34.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

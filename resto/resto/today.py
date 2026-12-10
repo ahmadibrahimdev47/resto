@@ -322,7 +322,7 @@ def get_attention(company=None):
 		return None
 	company = company or default_company()
 	now = now_datetime()
-	rows = long_tables(company, now) + late_tickets(now) + unpaid_bills(company, now) + prep_run_out()
+	rows = long_tables(company, now) + late_tickets(now) + unpaid_bills(company, now) + prep_run_out() + auto_transfers(company, now)
 	return {"rows": rows, "reorder": reorder_items(company) if reorder_in_attention() else None}
 
 
@@ -491,6 +491,37 @@ def prep_run_out():
 			"link": None,
 		}
 		for s in sold_out.prep_suggestions()
+	]
+
+
+def auto_transfers(company, now):
+	"""What the bills moved into the kitchen by themselves this business day (D-355): the kitchen
+	keeps running short of these, so the purchase should bring them straight into it. The row
+	lists the transfers."""
+	from resto.resto.kitchen import business_day_start
+
+	day_start = business_day_start(now)
+	rows = frappe.db.sql(
+		"""select se.name, sed.item_code, sed.item_name from `tabStock Entry` se
+		join `tabStock Entry Detail` sed on sed.parent = se.name
+		where se.docstatus = 1 and se.resto_auto_transfer = 1 and se.company = %s and se.creation >= %s""",
+		(company, day_start),
+		as_dict=True,
+	)
+	if not rows:
+		return []
+	names = sorted({r.item_name or r.item_code for r in rows})
+	count = len({r.name for r in rows})
+	return [
+		{
+			"kind": "transfer",
+			"title": _("Moved into the kitchen by itself today: {0}", context="Resto Today").format(count),
+			"note": _("Short at billing: {0}. Buy them straight into the kitchen", context="Resto Today").format(
+				"، ".join(names[:5]) + ("…" if len(names) > 5 else "")
+			),
+			"minutes": None,
+			"link": list_link("Stock Entry", {"resto_auto_transfer": 1, "docstatus": 1, "company": company}),
+		}
 	]
 
 

@@ -207,13 +207,16 @@ def item_problem(code):
 	return None
 
 
-def check_stock(si, throw=True):
-	"""A stock item short in the warehouse, named: before the bill is saved (throw), and on the bill
-	shown before the payment is taken (the message, or None). The packaging and consumable rows, and
-	what ERPNext posts for each dish row: its bundle's parts with the sides served (D-340), which
-	ERPNext only lists when the bill is saved."""
-	if cint(frappe.db.get_single_value("Stock Settings", "allow_negative_stock")):
-		return None
+def auto_transfer_on():
+	"""«تحويل النقص تلقائيًا من مخزن آخر» (D-355), on unless turned off."""
+	value = get_settings().get("auto_transfer_shortage")
+	return value is None or bool(cint(value))
+
+
+def _shortages(si):
+	"""[(item, warehouse, needed, held)] of the stock items short in the bill's warehouse: the
+	packaging and consumable rows, and what ERPNext posts for each dish row: its bundle's parts with
+	the sides served (D-340), which ERPNext only lists when the bill is saved."""
 	need = defaultdict(float)
 	for d in si.items:
 		warehouse = d.warehouse or si.get("set_warehouse")
@@ -222,6 +225,7 @@ def check_stock(si, throw=True):
 		else:
 			for item, per_dish in _bundle_parts(d).items():
 				need[(item, warehouse)] += flt(per_dish) * flt(d.stock_qty or d.qty)
+	out = []
 	for (item, warehouse), qty in need.items():
 		if not cint(frappe.get_cached_value("Item", item, "is_stock_item")):
 			continue
@@ -229,29 +233,111 @@ def check_stock(si, throw=True):
 			continue
 		have = flt(frappe.db.get_value("Bin", {"item_code": item, "warehouse": warehouse}, "actual_qty"))
 		if have + EPS < qty:
-			name = frappe.bold(frappe.get_cached_value("Item", item, "item_name") or item)
-			other = _stock_elsewhere(item, warehouse, si.get("company"))
-			if other:
-				# Another store of the company holds it (D-343): a transfer, not a purchase, is due.
-				message = _("Not enough {0} in {1} for this bill: {2} needed, {3} in stock. {4} holds {5}: transfer it to {1} first; nothing was billed.").format(
-					name,
-					frappe.bold(warehouse),
-					frappe.format(qty, "Float"),
-					frappe.format(have, "Float"),
-					frappe.bold(other.warehouse),
-					frappe.format(other.actual_qty, "Float"),
-				)
-			else:
-				message = _("Not enough {0} in {1} for this bill: {2} needed, {3} in stock. Receive it into stock first; nothing was billed.").format(
-					name,
-					frappe.bold(warehouse),
-					frappe.format(qty, "Float"),
-					frappe.format(have, "Float"),
-				)
-			if throw:
-				frappe.throw(message)
-			return message
+			out.append((item, warehouse, qty, have))
+	return out
+
+
+def check_stock(si, throw=True):
+	"""A stock item short in the warehouse, named: before the bill is saved (throw), and on the bill
+	shown before the payment is taken (the message, or None).
+
+	Short here but held in another store of the company (D-343): with «تحويل النقص تلقائيًا» on
+	(D-355) the shortfall is moved over when the bill is paid, and the bill goes through; the moves
+	planned are left on si.flags.resto_transfers. Else the cashier is told what to do first."""
+	si.flags.resto_transfers = []
+	if cint(frappe.db.get_single_value("Stock Settings", "allow_negative_stock")):
+		return None
+	auto = auto_transfer_on()
+	for item, warehouse, qty, have in _shortages(si):
+		name = frappe.bold(frappe.get_cached_value("Item", item, "item_name") or item)
+		other = _stock_elsewhere(item, warehouse, si.get("company"))
+		short = _transfer_qty(item, qty - have)
+		if other and auto and flt(other.actual_qty) + EPS >= short:
+			si.flags.resto_transfers.append(
+				frappe._dict(item_code=item, s_warehouse=other.warehouse, t_warehouse=warehouse, qty=short)
+			)
+			continue
+		if other:
+			# Another store of the company holds it (D-343): a transfer, not a purchase, is due.
+			message = _("Not enough {0} in {1} for this bill: {2} needed, {3} in stock. {4} holds {5}: transfer it to {1} first; nothing was billed.").format(
+				name,
+				frappe.bold(warehouse),
+				frappe.format(qty, "Float"),
+				frappe.format(have, "Float"),
+				frappe.bold(other.warehouse),
+				frappe.format(other.actual_qty, "Float"),
+			)
+		else:
+			message = _("Not enough {0} in {1} for this bill: {2} needed, {3} in stock. Receive it into stock first; nothing was billed.").format(
+				name,
+				frappe.bold(warehouse),
+				frappe.format(qty, "Float"),
+				frappe.format(have, "Float"),
+			)
+		if throw:
+			frappe.throw(message)
+		return message
 	return None
+
+
+def _transfer_qty(item_code, qty):
+	"""The shortfall as it is moved: whole units rounded up for an item counted in whole units, else
+	at the Stock Entry's quantity precision, never below what is missing."""
+	if _whole(item_code):
+		return math.ceil(flt(qty) - 1e-6)
+	precision = frappe.get_precision("Stock Entry Detail", "qty") or 3
+	return math.ceil(flt(qty) * 10**precision - 1e-6) / 10**precision
+
+
+def transfer_note(si):
+	"""What the bill moves by itself when it is paid (D-355), for the payment card; None when nothing."""
+	moves = si.flags.get("resto_transfers") or []
+	if not moves:
+		return None
+	return _("Short in the kitchen, moved over by itself when the bill is paid: {0}").format(
+		"، ".join(
+			_("{0} {1} from {2}").format(
+				frappe.format(m.qty, "Float"),
+				frappe.get_cached_value("Item", m.item_code, "item_name") or m.item_code,
+				m.s_warehouse,
+			)
+			for m in moves
+		)
+	)
+
+
+def post_transfers(si, order=None):
+	"""The moves check_stock planned, posted as one Material Transfer before the bill's stock is
+	taken (D-355): at the source's valuation, so the stock and the accounts stay exact. Rolled back
+	with the bill if the bill fails; a bill cancelled later leaves it (the goods did move). Returns
+	the Stock Entry's name, or None."""
+	moves = si.flags.get("resto_transfers") or []
+	if not moves:
+		return None
+	se = frappe.new_doc("Stock Entry")
+	se.stock_entry_type = "Material Transfer"
+	se.purpose = "Material Transfer"
+	se.company = si.company
+	se.resto_auto_transfer = 1
+	se.remarks = _("Automatic transfer for a bill of order {0}: short in the kitchen").format(order or "")
+	for m in moves:
+		uom = frappe.get_cached_value("Item", m.item_code, "stock_uom")
+		se.append(
+			"items",
+			{
+				"item_code": m.item_code,
+				"qty": m.qty,
+				"uom": uom,
+				"stock_uom": uom,
+				"conversion_factor": 1,
+				"s_warehouse": m.s_warehouse,
+				"t_warehouse": m.t_warehouse,
+			},
+		)
+	se.flags.ignore_permissions = True
+	se.insert()
+	se.submit()
+	return se.name
 
 
 def _stock_elsewhere(item, warehouse, company):

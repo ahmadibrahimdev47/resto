@@ -5026,6 +5026,7 @@ class RestoFloor {
 								<span class="rf-spacer"></span><button class="rf-btn rf-sm" data-p="register">${__("Register as a Customer")}</button>
 								<button class="rf-btn rf-sm" data-p="customer">${__("Change Customer")}</button></div>`
 					}
+					${bill.stock_transfer ? `<div class="rf-ptransfer">⇄ ${esc(bill.stock_transfer)}</div>` : ""}
 					<div class="rf-plines">${items}
 						<span class="rf-spacer"></span>
 						<div class="rf-totals rf-ptot">
@@ -5787,6 +5788,7 @@ class RestoFloor {
 		.rf-pbill { width:380px; flex-shrink:0; min-height:0; background:var(--rf-soft); border-inline-end:1px solid var(--rf-line); display:flex; flex-direction:column; padding:16px; gap:12px; border-radius:12px; }
 		.rf-pcust { display:flex; align-items:center; gap:10px; flex-wrap:wrap; min-height:48px; padding:8px 12px; background:var(--rf-acc-soft); color:var(--rf-acc-ink); border-radius:12px; }
 		.rf-pcust .rf-btn { background:var(--rf-card); }
+		.rf-ptransfer { font-size:13px; line-height:1.4; padding:6px 10px; border-radius:10px; background:var(--rf-card); color:var(--rf-ink2); border:1px dashed var(--rf-strong); }
 		.rf-plines { flex:1; min-height:120px; overflow:auto; background:var(--rf-card); border:1px solid var(--rf-line); border-radius:12px; display:flex; flex-direction:column; font-size:14px; }
 		.rf-prow { display:flex; padding:10px 12px; border-bottom:1px solid var(--rf-line2); gap:8px; }
 		.rf-ptot { padding:10px 12px; border-top:1px solid var(--rf-line); }

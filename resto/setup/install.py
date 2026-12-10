@@ -113,6 +113,33 @@ PAYMENT_ENTRY_FIELDS = {
 	]
 }
 
+# A Material Transfer a bill made by itself (D-355): marked, and the bill it was for.
+STOCK_ENTRY_FIELDS = {
+	"Stock Entry": [
+		{
+			"fieldname": "resto_auto_transfer",
+			"fieldtype": "Check",
+			"label": "Moved by a Restaurant Bill",
+			"insert_after": "purpose",
+			"read_only": 1,
+			"no_copy": 1,
+			"print_hide": 1,
+			"search_index": 1,
+		},
+		{
+			"fieldname": "resto_sales_invoice",
+			"fieldtype": "Link",
+			"label": "For Sales Invoice",
+			"options": "Sales Invoice",
+			"insert_after": "resto_auto_transfer",
+			"read_only": 1,
+			"no_copy": 1,
+			"print_hide": 1,
+			"depends_on": "resto_auto_transfer",
+		},
+	]
+}
+
 # The delivery address typed at the counter, kept on the customer as typed (an ERPNext Address
 # needs a city and country the cashier does not type).
 CUSTOMER_FIELDS = {
@@ -315,6 +342,7 @@ def setup():
 	create_custom_fields(CUSTOMER_FIELDS, update=True)
 	create_custom_fields(PAYMENT_ENTRY_FIELDS, update=True)
 	create_custom_fields(EMPLOYEE_FIELDS, update=True)
+	create_custom_fields(STOCK_ENTRY_FIELDS, update=True)
 	from resto.resto.item_recipe import item_fields
 
 	create_custom_fields(item_fields(), update=True)
@@ -510,7 +538,7 @@ PACKAGING_GROUP = "مواد التغليف"
 
 def set_new_setting_defaults():
 	"""Settings added in later versions get their default once (a Single keeps no default by itself)."""
-	defaults = [("vat_on_service", 1), ("negative_cash", "Warn Only"), ("require_manager_pin", 1), ("require_reasons", 1)]
+	defaults = [("vat_on_service", 1), ("negative_cash", "Warn Only"), ("require_manager_pin", 1), ("require_reasons", 1), ("auto_transfer_shortage", 1)]
 	# Resto's receipt prints the copy labels, sides per copy and the kitchen ticket numbers.
 	if frappe.db.exists("Print Format", "Resto Receipt"):
 		defaults.append(("receipt_print_format", "Resto Receipt"))

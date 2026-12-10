@@ -145,6 +145,7 @@ class TestPackaging(IntegrationTestCase):
 			("Resto Settings", "require_pos_shift"): frappe.db.get_single_value("Resto Settings", "require_pos_shift"),
 			("Selling Settings", "validate_selling_price"): frappe.db.get_single_value("Selling Settings", "validate_selling_price"),
 			("Stock Settings", "allow_negative_stock"): frappe.db.get_single_value("Stock Settings", "allow_negative_stock"),
+			("Resto Settings", "auto_transfer_shortage"): frappe.db.get_single_value("Resto Settings", "auto_transfer_shortage"),
 		}
 		self._rows = [
 			{f: r.get(f) for f in ("item_code", "qty", "basis", "can_add_more", "dine_in", "takeaway", "delivery")}
@@ -153,6 +154,8 @@ class TestPackaging(IntegrationTestCase):
 		frappe.db.set_single_value("Resto Settings", "require_pos_shift", 0)
 		frappe.db.set_single_value("Selling Settings", "validate_selling_price", 0)
 		frappe.db.set_single_value("Stock Settings", "allow_negative_stock", 0)
+		# The refusals below are tested with the automatic transfer (D-355) off; its own tests turn it on.
+		frappe.db.set_single_value("Resto Settings", "auto_transfer_shortage", 0)
 		self.consumables(STANDARD)
 		for name in frappe.get_all("Resto Order", filters={"status": ("in", ("Open", "Bill Requested"))}, pluck="name"):
 			frappe.db.set_value("Resto Order", name, "status", "Cancelled")
@@ -303,6 +306,63 @@ class TestPackaging(IntegrationTestCase):
 		warning = floor.get_bill(order)["stock_warning"] or ""
 		self.assertIn("Pack Short", warning)
 		self.assertIn(fx.MAIN, warning)
+
+	def auto_transfer_dish(self, code, in_main):
+		fx.item(code, stock=0, group="Resto Food")
+		fx.price(code, 20)
+		dish(code, [("PACK-SHORT", 1)], [])
+		frappe.db.set_value("Item", "PACK-SHORT", "allow_negative_stock", 0)
+		frappe.db.set_single_value("Resto Settings", "auto_transfer_shortage", 1)
+		frappe.clear_document_cache("Resto Settings", "Resto Settings")
+		# The kitchen is short of the box; the main store holds what is asked for here.
+		kitchen = fx.bin_qty("PACK-SHORT")
+		main = fx.bin_qty("PACK-SHORT", fx.MAIN)
+		if main < in_main:
+			fx.receive(fx.MAIN, [("PACK-SHORT", in_main - main, 1)])
+		return kitchen
+
+	def test_a_shortage_held_in_another_store_is_moved_over_by_itself(self):
+		# D-355: the bill goes through; a Material Transfer for the shortfall is posted first, marked
+		# and linked to the bill, and the stock and the accounts stay exact.
+		kitchen = self.auto_transfer_dish("DISH-BOXAUTO", 50)
+		self.assertLess(kitchen, 1)
+		main = fx.bin_qty("PACK-SHORT", fx.MAIN)
+		order = self.order("Takeaway", ("DISH-BOXAUTO", 1))
+		bill = floor.get_bill(order)
+		self.assertIsNone(bill["stock_warning"])
+		self.assertIn("Pack Short", bill["stock_transfer"] or "")
+		si, _bill = self.pay(order)
+		se = frappe.get_all(
+			"Stock Entry",
+			filters={"resto_sales_invoice": si.name, "resto_auto_transfer": 1, "docstatus": 1},
+			fields=["name", "purpose"],
+		)
+		self.assertEqual(len(se), 1)
+		self.assertEqual(se[0].purpose, "Material Transfer")
+		moved = frappe.get_all("Stock Entry Detail", filters={"parent": se[0].name}, fields=["item_code", "qty", "s_warehouse", "t_warehouse"])
+		self.assertEqual([(m.item_code, m.s_warehouse, m.t_warehouse) for m in moved], [("PACK-SHORT", fx.MAIN, fx.KITCHEN)])
+		self.assertGreaterEqual(flt(moved[0].qty) + 1e-6, 1 - kitchen)
+		self.assertAlmostEqual(fx.bin_qty("PACK-SHORT", fx.MAIN), main - flt(moved[0].qty), 3)
+		self.assertGreaterEqual(fx.bin_qty("PACK-SHORT") + 1e-6, 0)
+		self.assert_exact(si)
+		# The board lists it for the manager.
+		from frappe.utils import now_datetime
+
+		from resto.resto import today
+
+		rows = today.auto_transfers(fx.COMPANY, now_datetime())
+		self.assertEqual(len(rows), 1)
+		self.assertIn("Pack Short", rows[0]["note"])
+
+	def test_a_shortage_another_store_cannot_cover_is_still_refused(self):
+		kitchen = self.auto_transfer_dish("DISH-BOXFEW", 0)
+		self.assertLess(kitchen, 1)
+		# More dishes than the main store holds boxes for: nothing moves, the bill is refused.
+		dishes = int(fx.bin_qty("PACK-SHORT", fx.MAIN)) + 10
+		order = self.order("Takeaway", ("DISH-BOXFEW", dishes))
+		self.assertIn("Pack Short", floor.get_bill(order)["stock_warning"] or "")
+		with self.assertRaises(frappe.ValidationError):
+			self.pay(order)
 
 	def test_a_dish_with_its_parts_in_stock_has_no_warning(self):
 		order = self.order("Takeaway", ("DISH-BOXED", 1))

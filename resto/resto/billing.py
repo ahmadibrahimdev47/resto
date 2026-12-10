@@ -471,6 +471,8 @@ def bill_preview(order, lines=None, customer=None):
 		"guests": guests,
 		# Shown before the payment is taken; the bill itself is refused at settlement (D-224).
 		"stock_warning": packaging.check_stock(si, throw=False),
+		# What the bill moves over from another store by itself when it is paid (D-355).
+		"stock_transfer": packaging.transfer_note(si),
 		"currency": si.currency,
 		"allow_partial_payment": cint(frappe.get_cached_value("POS Profile", order.pos_profile, "allow_partial_payment")),
 		"on_account_customer": on_account,
@@ -590,8 +592,14 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 	si.resto_shift = shift
 	si.flags.resto_shift_set = True
 
+	# Short in the kitchen, held in another store (D-355): moved over first, in this same
+	# transaction, so the bill takes stock that is there; a failed bill rolls the move back too.
+	transfer = packaging.post_transfers(si, order.name)
+
 	si.flags.ignore_permissions = True
 	si.insert()
+	if transfer:
+		frappe.db.set_value("Stock Entry", transfer, "resto_sales_invoice", si.name, update_modified=False)
 	# Hooks of other apps run on save (POSNext rewrites tax rows); the guest paid the bill shown,
 	# so the saved invoice must be exactly that bill.
 	if abs(payable_amount(si) - payable) > 0.005:
