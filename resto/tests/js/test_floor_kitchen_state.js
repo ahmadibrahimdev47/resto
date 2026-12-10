@@ -39,3 +39,14 @@ test("a card's state from its counts matches the order's", () => {
 	assert.equal(f.card_kitchen_state({ dishes: 3 }), null);
 	t.done();
 });
+
+// D-354: the last state's word by order type.
+test("served reads as handed over for a takeaway and a delivery", () => {
+	const t = load(() => "ok");
+	const f = t.floor;
+	assert.equal(f.kitchen_state_label("Served", { order_type: "Dine In" }), "Served, Waiting for Payment");
+	assert.equal(f.kitchen_state_label("Served", { order_type: "Takeaway" }), "Handed to the Customer");
+	assert.equal(f.kitchen_state_label("Served", { order_type: "Delivery" }), "Handed to the Driver");
+	assert.equal(f.kitchen_state_label("Ready", { order_type: "Delivery" }), "Ready");
+	t.done();
+});

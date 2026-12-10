@@ -190,3 +190,18 @@ class TestFloorServed(IntegrationTestCase):
 		floor.add_items(order, json.dumps([{"item_code": "DISH-FRIES", "qty": 1, "notes": "after"}]))
 		self.assertFalse(frappe.db.get_value("Resto Order", order, "served_marked_at"))
 		self.assertEqual(self.table().status, "occupied")
+
+	def test_a_takeaway_and_a_delivery_are_handed_over_from_the_floor(self):
+		# D-354: a kitchen on printers only; the cashier hands a takeaway or a delivery over from
+		# the floor's list, without opening it.
+		for order_type in ("Takeaway", "Delivery"):
+			with self.subTest(order_type=order_type):
+				order = floor.create_order(order_type=order_type, customer_name="Walk-in", address="Street 1")
+				floor.add_items(order, json.dumps([{"item_code": "DISH-FRIES", "qty": 1}]))
+				floor.send_to_kitchen(order)
+				self.assertEqual(floor.set_kitchen_state(order, "Served", seen="Sent")["done"], 1)
+				self.assertEqual(self.line_states(order), {"Served"})
+				row = next(o for o in floor.get_floor()["orders"] if o.name == order)
+				self.assertEqual((row.sent_qty, row.progress_qty, row.ready_qty), (0, 0, 0))
+				self.assertGreaterEqual(row.served_lines, 1)
+				frappe.db.set_value("Resto Order", order, "status", "Cancelled")

@@ -1398,13 +1398,15 @@ class RestoFloor {
 		// same states as inside the order. A kitchen screen: what is ready at the pass is served;
 		// a dish still at the kitchen is the kitchen's to move, so nothing to serve yet.
 		const state = this.card_kitchen_state(o);
-		if (this.floor.kitchen_printers_only && state && o.order_type === "Dine In" && !o.staff_meal && (r.waiter || r.cashier || r.host || r.manager)) {
+		if (this.floor.kitchen_printers_only && state && !o.staff_meal && (r.waiter || r.cashier || r.host || r.manager)) {
+			// The one tap that matters most first (D-354): served, or handed over; then the steps
+			// before it, the current one marked.
+			if (state !== "Served") {
+				acts.push([`${ICON.served}<span>${this.kitchen_state_label("Served", o)}</span>`, () => this.set_kitchen_state("Served", o, state), "rf-menu-serve"]);
+			}
 			for (const v of RestoFloor.KITCHEN_STATES) {
-				acts.push([
-					`${v === state ? "● " : ""}${this.kitchen_state_label(v)}`,
-					() => this.set_kitchen_state(v, o, state),
-					v === "Served" ? "rf-menu-serve" : "",
-				]);
+				if (v === "Served" && state !== "Served") continue;
+				acts.push([`${v === state ? "● " : ""}${this.kitchen_state_label(v, o)}`, () => this.set_kitchen_state(v, o, state)]);
 			}
 		} else if (!this.floor.kitchen_printers_only && cint(o.ready_count) && (r.waiter || r.cashier || r.manager)) {
 			acts.push([
@@ -4419,10 +4421,10 @@ class RestoFloor {
 				__("Whether the guest's receipt lists each dish's sides"),
 			]);
 		}
+		if (this.can_set_kitchen_state()) {
+			acts.push([__("Kitchen State", null, "Resto Kitchen State"), () => this.kitchen_state_menu(), "", __("Where the dishes are, set here when the kitchen has no screen")]);
+		}
 		if (dine_in) {
-			if (this.can_set_kitchen_state()) {
-				acts.push([__("Kitchen State", null, "Resto Kitchen State"), () => this.kitchen_state_menu(), "", __("Where the dishes are, set here when the kitchen has no screen")]);
-			}
 			acts.push(
 				[__("Move to Table"), () => this.move(), "", __("Moves the order as it is to a free table")],
 				[__("Merge Table Into This"), () => this.merge(), "", __("Adds another table's order to this one and frees that table")]
@@ -4506,12 +4508,20 @@ class RestoFloor {
 
 	static KITCHEN_STATES = ["Sent", "In Progress", "Ready", "Served"];
 
-	kitchen_state_label(state) {
+	// o: the order, for the last state's word (D-354): a takeaway is handed to the customer, a
+	// delivery to the driver; a table is served and waits to pay.
+	kitchen_state_label(state, o = this.order) {
+		const type = (o && o.order_type) || "Dine In";
 		return {
 			Sent: __("In the Kitchen", null, "Resto"),
 			"In Progress": __("In Progress", null, "Resto"),
 			Ready: __("Ready"),
-			Served: __("Served, Waiting for Payment"),
+			Served:
+				type === "Takeaway"
+					? __("Handed to the Customer", null, "Resto Kitchen State")
+					: type === "Delivery"
+						? __("Handed to the Driver", null, "Resto Kitchen State")
+						: __("Served, Waiting for Payment"),
 		}[state];
 	}
 
@@ -4527,7 +4537,8 @@ class RestoFloor {
 	can_set_kitchen_state() {
 		const r = this.floor.roles;
 		const o = this.order;
-		return o && o.order_type === "Dine In" && !o.staff_meal && (r.waiter || r.cashier || r.host || r.manager) && !!this.kitchen_state(o);
+		// Every order type (D-354): a takeaway or a delivery is handed over from the floor too.
+		return o && !o.staff_meal && (r.waiter || r.cashier || r.host || r.manager) && !!this.kitchen_state(o);
 	}
 
 	render_kitchen_state() {
@@ -4535,7 +4546,7 @@ class RestoFloor {
 		if (!this.floor.kitchen_printers_only || !this.can_set_kitchen_state()) return $slot.empty();
 		const cur = this.kitchen_state(this.order);
 		$slot.html(`<div class="rf-kstate" role="group" aria-label="${esc(__("Kitchen State", null, "Resto Kitchen State"))}">${RestoFloor.KITCHEN_STATES.map(
-			(v) => `<button type="button" class="rf-kst ${v === cur ? "on" : ""}" data-kstate="${v}" aria-pressed="${v === cur}">${this.kitchen_state_label(v)}</button>`
+			(v) => `<button type="button" class="rf-kst ${v === cur ? "on" : ""}" data-kstate="${v}" aria-pressed="${v === cur}">${this.kitchen_state_label(v, this.order)}</button>`
 		).join("")}</div>`);
 		$slot.find("[data-kstate]").on("click", (e) => this.set_kitchen_state($(e.currentTarget).attr("data-kstate")));
 	}
@@ -4544,7 +4555,7 @@ class RestoFloor {
 		const cur = this.kitchen_state(this.order);
 		this.menu_dialog(
 			__("Kitchen State", null, "Resto Kitchen State"),
-			RestoFloor.KITCHEN_STATES.map((v) => [`${v === cur ? "● " : ""}${this.kitchen_state_label(v)}`, () => this.set_kitchen_state(v)])
+			RestoFloor.KITCHEN_STATES.map((v) => [`${v === cur ? "● " : ""}${this.kitchen_state_label(v, this.order)}`, () => this.set_kitchen_state(v)])
 		);
 	}
 
@@ -4552,7 +4563,7 @@ class RestoFloor {
 	async set_kitchen_state(state, o = this.order, seen = this.kitchen_state(o)) {
 		if (seen === state) return;
 		const done = (r) => {
-			frappe.show_alert({ message: __("Kitchen state: {0}", [this.kitchen_state_label(state)], "Resto Kitchen State"), indicator: "green" });
+			frappe.show_alert({ message: __("Kitchen state: {0}", [this.kitchen_state_label(state, o)], "Resto Kitchen State"), indicator: "green" });
 			if (r && flt(r.unsent)) {
 				frappe.show_alert({ message: __("{0} dish(es) not sent to the kitchen yet", [fmt_qty(r.unsent)], "Resto Kitchen State"), indicator: "orange" }, 6);
 			}
@@ -4566,7 +4577,7 @@ class RestoFloor {
 			return this.after_card_change(o);
 		}
 		if (r && r.back) {
-			frappe.confirm(__("This takes {0} kitchen ticket(s) back to «{1}». Go ahead?", [r.back, this.kitchen_state_label(state)], "Resto Kitchen State"), async () =>
+			frappe.confirm(__("This takes {0} kitchen ticket(s) back to «{1}». Go ahead?", [r.back, this.kitchen_state_label(state, o)], "Resto Kitchen State"), async () =>
 				done(await call("set_kitchen_state", { order: o.name, state, seen, confirm: 1 }, true))
 			);
 		}
