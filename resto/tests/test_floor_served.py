@@ -62,6 +62,9 @@ class TestFloorServed(IntegrationTestCase):
 		t = self.table()
 		self.assertEqual((t.status, t.order.waiting_payment), ("served", 1))
 		self.assertGreaterEqual(t.order.served_minutes, 0)
+		# The card's ⋯ menu reads its kitchen state from these counts (D-353).
+		self.assertGreaterEqual(t.order.served_lines, 1)
+		self.assertEqual((t.order.sent_qty, t.order.progress_qty, t.order.ready_qty), (0, 0, 0))
 
 		floor.add_items(order, json.dumps([{"item_code": "DISH-FRIES", "qty": 1, "notes": "more"}]))
 		t = self.table()

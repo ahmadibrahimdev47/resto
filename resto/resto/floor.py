@@ -160,6 +160,8 @@ def get_floor():
 		o.sent_qty, o.progress_qty, o.ready_qty = flt(sent_qty), flt(progress_qty), flt(ready_qty)
 		o.dishes = flt(dishes)
 		o.unsent_count = cint(unsent)
+		# Lines served, for the card's kitchen state (D-353).
+		o.served_lines = cint(served)
 		# What the card's menu may cancel without opening the order (D-320).
 		o.quick = _quick_state(cint(lines), cint(unsent), o.name in billed)
 		o.waiter_name = frappe.utils.get_fullname(o.waiter) if o.waiter else ""

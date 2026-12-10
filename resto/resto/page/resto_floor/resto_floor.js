@@ -1394,6 +1394,28 @@ class RestoFloor {
 			if (then && this.order && this.order.name === o.name) then();
 		};
 		const acts = [[__("Open Order"), () => open()]];
+		// Served from the card (D-353), without opening the order. A kitchen on printers only: the
+		// same states as inside the order. A kitchen screen: what is ready at the pass is served;
+		// a dish still at the kitchen is the kitchen's to move, so nothing to serve yet.
+		const state = this.card_kitchen_state(o);
+		if (this.floor.kitchen_printers_only && state && o.order_type === "Dine In" && !o.staff_meal && (r.waiter || r.cashier || r.host || r.manager)) {
+			for (const v of RestoFloor.KITCHEN_STATES) {
+				acts.push([
+					`${v === state ? "● " : ""}${this.kitchen_state_label(v)}`,
+					() => this.set_kitchen_state(v, o, state),
+					v === "Served" ? "rf-menu-serve" : "",
+				]);
+			}
+		} else if (!this.floor.kitchen_printers_only && cint(o.ready_count) && (r.waiter || r.cashier || r.manager)) {
+			acts.push([
+				`${ICON.served}<span>${__("Mark Served")} · ${__("{0} ready", [fmt_qty(o.ready_qty || o.ready_count)], "Resto")}</span>`,
+				async () => {
+					await call("mark_served", { order: o.name }, true);
+					this.after_card_change(o);
+				},
+				"rf-menu-serve",
+			]);
+		}
 		if (o.order_type === "Dine In" && o.resto_table && !o.rebill) {
 			acts.push([__("Move to Table"), () => open(() => this.move())], [__("Merge Table Into This"), () => open(() => this.merge())]);
 		}
@@ -1407,6 +1429,23 @@ class RestoFloor {
 			}
 		}
 		return acts;
+	}
+
+	// The kitchen state of an order on the floor's list (no lines there): as kitchen_state() reads it
+	// from the lines, the least advanced sent dish; marked served or every dish served, served.
+	card_kitchen_state(o) {
+		if (o.served_marked_at || o.waiting_payment) return "Served";
+		if (flt(o.sent_qty)) return "Sent";
+		if (flt(o.progress_qty)) return "In Progress";
+		if (flt(o.ready_qty)) return "Ready";
+		// Every sent dish served, the rest not sent yet.
+		return cint(o.served_lines) ? "Served" : null;
+	}
+
+	// After a change made from a card: the order again if it is the one open, else the floor.
+	after_card_change(o) {
+		if (this.order && this.order.name === o.name) return this.load_order(o.name);
+		return this.refresh();
 	}
 
 	card_menu(o) {
@@ -4509,23 +4548,22 @@ class RestoFloor {
 		);
 	}
 
-	async set_kitchen_state(state) {
-		const o = this.order;
-		if (this.kitchen_state(o) === state) return;
+	// o: the open order, or a card's order with the state it shows (D-353).
+	async set_kitchen_state(state, o = this.order, seen = this.kitchen_state(o)) {
+		if (seen === state) return;
 		const done = (r) => {
 			frappe.show_alert({ message: __("Kitchen state: {0}", [this.kitchen_state_label(state)], "Resto Kitchen State"), indicator: "green" });
 			if (r && flt(r.unsent)) {
 				frappe.show_alert({ message: __("{0} dish(es) not sent to the kitchen yet", [fmt_qty(r.unsent)], "Resto Kitchen State"), indicator: "orange" }, 6);
 			}
-			this.load_order(o.name);
+			this.after_card_change(o);
 		};
-		const seen = this.kitchen_state(o);
 		const r = await call("set_kitchen_state", { order: o.name, state, seen }, true);
 		if (r && r.done) return done(r);
 		if (r && r.changed) {
 			// Moved meanwhile on the kitchen screen (D-295): shown again; the next tap is on what is true.
 			frappe.msgprint({ message: r.message, indicator: "orange" });
-			return this.load_order(o.name);
+			return this.after_card_change(o);
 		}
 		if (r && r.back) {
 			frappe.confirm(__("This takes {0} kitchen ticket(s) back to «{1}». Go ahead?", [r.back, this.kitchen_state_label(state)], "Resto Kitchen State"), async () =>
@@ -5555,6 +5593,7 @@ class RestoFloor {
 		.rf-menu-cols { display:grid; grid-template-columns:1fr 1fr; gap:8px 16px; align-items:start; }
 		.rf-menu-foot { margin-top:12px; padding-top:12px; border-top:1px solid var(--rf-line, #e5e7eb); }
 		.rf-menu-out { color:var(--rf-red-ink); }
+		.rf-menu-btn.rf-menu-serve { color:var(--rf-green-ink); border-color:var(--rf-green); background:var(--rf-green-soft); font-weight:800; gap:8px; }
 		/* The line dialog's actions (D-275): outlined in their colour, filled when in force. */
 		.rf-line-acts { display:flex; flex-direction:column; gap:8px; margin-bottom:16px; padding-bottom:16px; border-bottom:1px solid var(--rf-line); }
 		.rf-la { width:100%; justify-content:flex-start; min-height:48px; border-width:2px; }
@@ -5792,13 +5831,14 @@ class RestoFloor {
 		@media (max-width: 900px) {
 			.rf-root.rf-pay { flex-direction:column; } .rf-pbill { width:auto; } .rf-quicks { grid-template-columns:repeat(2, minmax(0, 1fr)); }
 			.rf-plines { max-height:30vh; } .rf-pscroll { overflow:visible; }
-			.rf-pfoot { position:sticky; bottom:0; z-index:1; background:var(--rf-card); margin:0 -20px -16px; padding:10px 20px 16px; border-top:1px solid var(--rf-line); }
+			.rf-pfoot { position:sticky; bottom:0; z-index:1; background:var(--rf-card); margin:0 -20px -16px; padding:10px 20px 16px; border-top:1px solid var(--rf-line);
+				box-shadow:0 32px 0 var(--rf-card); }
 		}
 		/* Short windows (a laptop at 768): tighter, still 44px and more to press. */
 		@media (max-height: 760px) and (min-width: 901px) {
 			.rf-pbill { padding:12px; gap:8px; } .rf-pcust { min-height:44px; padding:6px 10px; }
 			.rf-ptile { padding:8px 10px; } .rf-ptile b { font-size:20px; } .rf-ptile.g b { font-size:22px; }
-			.rf-pkeys { padding:10px 14px; gap:6px; } .rf-pscroll, .rf-pfoot { gap:6px; }
+			.rf-pkeys { padding:8px 14px; gap:4px; } .rf-pscroll { gap:6px; } .rf-pfoot { gap:4px; }
 			.rf-plabel { margin-bottom:2px; font-size:12px; } .rf-pmodes { margin-top:0; }
 			/* The quick amounts explain themselves (the first says «بالضبط»): their label goes. */
 			.rf-quicks-l { display:none; }

@@ -25,3 +25,17 @@ test("nothing sent: no state; marked served: served", () => {
 	assert.equal(t.floor.kitchen_state(order(["Sent"], { served_marked_at: "2026-11-28 13:00:00" })), "Served");
 	t.done();
 });
+
+// The card's ⋯ menu (D-353) reads the state from the floor list's counts, not from lines.
+test("a card's state from its counts matches the order's", () => {
+	const t = load(() => "ok");
+	const f = t.floor;
+	assert.equal(f.card_kitchen_state({ sent_qty: 2, progress_qty: 1, ready_qty: 1 }), "Sent");
+	assert.equal(f.card_kitchen_state({ progress_qty: 1, ready_qty: 3, served_lines: 1 }), "In Progress");
+	assert.equal(f.card_kitchen_state({ ready_qty: 2, served_lines: 1 }), "Ready");
+	assert.equal(f.card_kitchen_state({ served_lines: 2 }), "Served");
+	assert.equal(f.card_kitchen_state({ ready_qty: 1, served_marked_at: "2026-12-10 13:00:00" }), "Served");
+	assert.equal(f.card_kitchen_state({ waiting_payment: 1 }), "Served");
+	assert.equal(f.card_kitchen_state({ dishes: 3 }), null);
+	t.done();
+});
