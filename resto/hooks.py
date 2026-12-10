@@ -64,7 +64,8 @@ doc_events = {
 	"Item": {
 		"before_insert": "resto.resto.item_variant.space_variant_code",
 		"onload": "resto.resto.item_recipe.onload",
-		"validate": "resto.resto.item_recipe.validate",
+		# A new packaging item may go below zero while Resto Settings allows it (D-356).
+		"validate": ["resto.resto.item_recipe.validate", "resto.resto.packaging.item_validate"],
 		"on_update": "resto.resto.item_recipe.on_update",
 		"on_change": "resto.resto.item_recipe.on_change",
 	},

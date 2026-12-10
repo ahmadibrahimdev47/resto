@@ -21,6 +21,7 @@
   "delivery_price_list",
   "stock_section",
   "prepared_allow_negative",
+  "packaging_allow_negative",
   "column_break_stock",
   "waste_account",
   "staff_meal_account",
@@ -223,6 +224,13 @@
    "fieldname": "prepared_allow_negative",
    "fieldtype": "Check",
    "label": "Allow Negative Stock for Prepared Ingredients"
+  },
+  {
+   "default": "1",
+   "description": "Lets a bill take packaging and consumables (the packaging item group, the recipes' packaging rows and the automatic consumables) below zero when none is left in any store, so the cashier is never stopped for a box. Their cost is taken at the last valuation rate until the purchase is recorded; «لوحة اليوم» lists every item below zero. Food and raw materials stay blocked.",
+   "fieldname": "packaging_allow_negative",
+   "fieldtype": "Check",
+   "label": "Allow Negative Stock for Packaging"
   },
   {
    "fieldname": "waste_account",
@@ -873,7 +881,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-10 00:44:34.000000",
+ "modified": "2026-12-10 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

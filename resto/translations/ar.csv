@@ -2487,3 +2487,5 @@
 "Move a Kitchen Shortage Over by Itself","تحويل نقص المطبخ تلقائيًا من مخزن آخر",""
 "Moved by a Restaurant Bill","حُوِّل بفاتورة مطعم",""
 "For Sales Invoice","لفاتورة المبيعات",""
+"Allow Negative Stock for Packaging","السماح بالمخزون السالب لمواد التغليف",""
+"Lets a bill take packaging and consumables (the packaging item group, the recipes' packaging rows and the automatic consumables) below zero when none is left in any store, so the cashier is never stopped for a box. Their cost is taken at the last valuation rate until the purchase is recorded; «لوحة اليوم» lists every item below zero. Food and raw materials stay blocked.","يسمح للفاتورة بصرف مواد التغليف والمستهلكات (مجموعة مواد التغليف، وصفوف التغليف في الوصفات، والمستهلكات التلقائية) بالسالب إذا لم يبقَ منها شيء في أي مخزن، فلا يتوقف الكاشير بسبب علبة. تُحسب تكلفتها بآخر سعر تقييم حتى تُسجَّل المشتريات. يبقى الطعام والخامات ممنوعة من السالب.",""

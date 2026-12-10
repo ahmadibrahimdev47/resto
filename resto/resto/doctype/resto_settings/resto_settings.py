@@ -6,6 +6,12 @@ from frappe.utils import cint, flt
 
 class RestoSettings(Document):
 	def on_update(self):
+		# Packaging below zero (D-356): set on the items when turned on or off, and kept on the
+		# packaging items added while it is on.
+		if self.has_value_changed("packaging_allow_negative") or cint(self.get("packaging_allow_negative")):
+			from resto.resto.packaging import sync_negative_stock
+
+			sync_negative_stock()
 		if self.has_value_changed("operation_edition"):
 			from resto.resto.edition import clear_boot
 

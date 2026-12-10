@@ -347,6 +347,11 @@ def setup():
 
 	create_custom_fields(item_fields(), update=True)
 	set_new_setting_defaults()
+	# Packaging below zero (D-356): kept on the packaging items while the setting is on.
+	from resto.resto.packaging import packaging_negative_on, sync_negative_stock
+
+	if packaging_negative_on():
+		sync_negative_stock()
 	grant_standard_permissions()
 	grant_report_roles(FINANCIAL_REPORTS, MANAGER)
 	grant_report_roles(STOCK_REPORTS, MANAGER)
@@ -538,7 +543,7 @@ PACKAGING_GROUP = "مواد التغليف"
 
 def set_new_setting_defaults():
 	"""Settings added in later versions get their default once (a Single keeps no default by itself)."""
-	defaults = [("vat_on_service", 1), ("negative_cash", "Warn Only"), ("require_manager_pin", 1), ("require_reasons", 1), ("auto_transfer_shortage", 1)]
+	defaults = [("vat_on_service", 1), ("negative_cash", "Warn Only"), ("require_manager_pin", 1), ("require_reasons", 1), ("auto_transfer_shortage", 1), ("packaging_allow_negative", 1)]
 	# Resto's receipt prints the copy labels, sides per copy and the kitchen ticket numbers.
 	if frappe.db.exists("Print Format", "Resto Receipt"):
 		defaults.append(("receipt_print_format", "Resto Receipt"))

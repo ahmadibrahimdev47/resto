@@ -207,6 +207,61 @@ def item_problem(code):
 	return None
 
 
+def packaging_negative_on():
+	"""«السماح بالمخزون السالب لمواد التغليف» (D-356)."""
+	return bool(cint(get_settings().get("packaging_allow_negative")))
+
+
+def _packaging_groups():
+	"""The packaging item group of Resto Settings and its subgroups."""
+	group = get_settings().get("packaging_item_group")
+	bounds = frappe.db.get_value("Item Group", group, ["lft", "rgt"]) if group else None
+	if not bounds:
+		return []
+	return frappe.get_all("Item Group", filters={"lft": (">=", bounds[0]), "rgt": ("<=", bounds[1])}, pluck="name")
+
+
+def packaging_items():
+	"""Every packaging item (D-356): the packaging group's items, the recipes' packaging rows and
+	the automatic consumables."""
+	codes = set()
+	groups = _packaging_groups()
+	if groups:
+		codes |= set(frappe.get_all("Item", filters={"item_group": ("in", groups)}, pluck="name"))
+	codes |= set(
+		frappe.get_all("Resto Recipe Item", filters={"parenttype": "Resto Recipe", "parentfield": "packaging"}, pluck="item_code")
+	)
+	codes |= {r.item_code for r in get_settings().get("consumables") or [] if r.item_code}
+	codes.discard(None)
+	return codes
+
+
+def sync_negative_stock(codes=None):
+	"""The setting on the items (D-356): on, every packaging stock item may go below zero; off, they
+	go back to not. Items outside the packaging are never touched. Returns how many changed."""
+	on = packaging_negative_on()
+	codes = packaging_items() if codes is None else set(codes)
+	if not codes:
+		return 0
+	changed = frappe.get_all(
+		"Item",
+		filters={"name": ("in", list(codes)), "is_stock_item": 1, "allow_negative_stock": 0 if on else 1},
+		pluck="name",
+	)
+	for code in changed:
+		frappe.db.set_value("Item", code, "allow_negative_stock", int(on), update_modified=False)
+	return len(changed)
+
+
+def item_validate(doc, method=None):
+	"""A new item of the packaging group, or one moved into it, may go below zero while the setting
+	is on (D-356)."""
+	if not cint(doc.is_stock_item) or not packaging_negative_on():
+		return
+	if (doc.is_new() or doc.has_value_changed("item_group")) and doc.item_group in _packaging_groups():
+		doc.allow_negative_stock = 1
+
+
 def auto_transfer_on():
 	"""«تحويل النقص تلقائيًا من مخزن آخر» (D-355), on unless turned off."""
 	value = get_settings().get("auto_transfer_shortage")
@@ -229,11 +284,12 @@ def _shortages(si):
 	for (item, warehouse), qty in need.items():
 		if not cint(frappe.get_cached_value("Item", item, "is_stock_item")):
 			continue
-		if cint(frappe.get_cached_value("Item", item, "allow_negative_stock")):
-			continue
 		have = flt(frappe.db.get_value("Bin", {"item_code": item, "warehouse": warehouse}, "actual_qty"))
 		if have + EPS < qty:
-			out.append((item, warehouse, qty, have))
+			# An item that may go below zero is listed too: moved over when another store holds it
+			# (D-356), else simply taken below zero.
+			negative = cint(frappe.db.get_value("Item", item, "allow_negative_stock"))
+			out.append((item, warehouse, qty, have, negative))
 	return out
 
 
@@ -248,14 +304,18 @@ def check_stock(si, throw=True):
 	if cint(frappe.db.get_single_value("Stock Settings", "allow_negative_stock")):
 		return None
 	auto = auto_transfer_on()
-	for item, warehouse, qty, have in _shortages(si):
+	for item, warehouse, qty, have, negative in _shortages(si):
 		name = frappe.bold(frappe.get_cached_value("Item", item, "item_name") or item)
 		other = _stock_elsewhere(item, warehouse, si.get("company"))
-		short = _transfer_qty(item, qty - have)
+		# Held in another store: moved over first, even for an item that may go below zero (D-356):
+		# the stock is there, so the cost is the real one.
+		short = _transfer_qty(item, max(qty - max(have, 0), 0) if negative else qty - have)
 		if other and auto and flt(other.actual_qty) + EPS >= short:
 			si.flags.resto_transfers.append(
 				frappe._dict(item_code=item, s_warehouse=other.warehouse, t_warehouse=warehouse, qty=short)
 			)
+			continue
+		if negative:
 			continue
 		if other:
 			# Another store of the company holds it (D-343): a transfer, not a purchase, is due.
