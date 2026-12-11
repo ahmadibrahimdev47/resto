@@ -302,6 +302,8 @@ class SetupCheck:
 		)
 
 	def check_menu(self):
+		from resto.resto import open_price
+
 		s = self.s
 		area = _("Menu", context="Resto")
 		items = self.menu_items()
@@ -313,7 +315,8 @@ class SetupCheck:
 			frappe.db.get_all("Item Price", {"price_list": s.selling_price_list, "item_code": ["in", names]}, pluck="item_code")
 		) if s.selling_price_list else set()
 		bundles = set(frappe.db.get_all("Product Bundle", {"new_item_code": ["in", names], "disabled": 0}, pluck="new_item_code"))
-		no_price = [i.name for i in items if i.name not in priced]
+		open_dishes = open_price.dishes(s)  # their price is typed by the cashier (D-366)
+		no_price = [i.name for i in items if i.name not in priced and i.name not in open_dishes]
 		no_recipe = [i.name for i in items if not i.is_stock_item and i.name not in bundles]
 		if no_price:
 			self.warn(area, _("Menu items without a price (hidden on the floor): {0}").format(short(no_price)))

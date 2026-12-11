@@ -46,6 +46,7 @@ ACTIONS = {
 	"item_discount": "Item discount above the limit",
 	"asset_purchase": "Asset or equipment purchase",
 	"delivery_fee": "Delivery fee changed",
+	"open_price": "Open price typed",
 }
 
 

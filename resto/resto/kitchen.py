@@ -132,6 +132,7 @@ def _plain(d):
 		or d.get("sides")
 		or d.get("sides_extras")
 		or d.get("combo")
+		or d.get("open_price_by")
 		or flt(d.billed_qty)
 	)
 

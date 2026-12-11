@@ -195,7 +195,7 @@ def apply(order, price_of):
 				"at": d.get("ordered_at"),
 			}
 			for pos, d in enumerate(order.items)
-			if d in live and d not in kept and not d.get("combo")
+			if d in live and d not in kept and not d.get("combo") and not d.get("open_price_by")
 		]
 		found = work_out(lines, running, lambda o, at: offers.runs(o, at or now_datetime()))
 	for pos, d in enumerate(order.items):

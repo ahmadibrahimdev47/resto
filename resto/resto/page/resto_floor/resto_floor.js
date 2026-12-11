@@ -614,6 +614,7 @@ const plain_line = (d) =>
 	!d.sides &&
 	!d.sides_extras &&
 	!d.combo &&
+	!d.open_price_by &&
 	!flt(d.billed_qty);
 
 // أ إ آ ا, ة ه, ى ي and the short vowels match each other: a cashier types them either way.
@@ -4164,7 +4165,7 @@ class RestoFloor {
 			if (j.method !== "add_items" || j.args.order !== order || j.kept || j.op === this._sending_op) continue;
 			const items = (Array.isArray(j.args.items) ? j.args.items : []).map((x) => ({ ...x }));
 			for (const it of items) {
-				if (it.item_code !== item_code || it.combo_id || left <= 0) continue;
+				if (it.item_code !== item_code || it.combo_id || it.open_id || left <= 0) continue;
 				const take = Math.min(flt(it.qty), left);
 				it.qty = flt(it.qty) - take;
 				left -= take;
@@ -4438,11 +4439,11 @@ class RestoFloor {
 				)
 				.join("") + items
 				.map(
-					(i) => `<button class="rf-item" data-item="${esc(i.item_code)}" data-rate="${esc(money(this.menu_rate(i)))}${i.has_modifiers ? " ✱" : ""}">
+					(i) => `<button class="rf-item" data-item="${esc(i.item_code)}" data-rate="${esc(this.menu_price(i))}${i.has_modifiers ? " ✱" : ""}">
 					<span class="rf-bdg" style="display:none"></span>
 					${i.image ? `<img src="${esc(i.image)}" loading="lazy" alt="">` : `<span class="rf-ph ${shade(i.item_group)}">${esc((i.item_name || "?").trim().charAt(0))}</span>`}
 					<span class="rf-iname">${esc(i.item_name)}</span>
-					<span class="rf-irate ${this.offer_now(i) ? "rf-was" : ""}">${money(this.menu_rate(i))}${i.has_modifiers ? " ✱" : ""}</span>${this.offer_tag(i)}</button>`
+					<span class="rf-irate ${this.offer_now(i) ? "rf-was" : ""}">${esc(this.menu_price(i))}${i.has_modifiers ? " ✱" : ""}</span>${this.offer_tag(i)}</button>`
 				)
 				.join("") || (shown.length ? "" : `<p class="rf-empty">${__("No items. Check prices in the price list {0}.", [esc(this.menu.price_list)])}</p>`)
 		);
@@ -4462,14 +4463,20 @@ class RestoFloor {
 		return own != null ? own : i.rate;
 	}
 
+	// Its price on its card; a dish with an open price (D-366) says so: the cashier types it.
+	menu_price(i) {
+		return i.open_price ? __("Open Price", null, "Resto") : money(this.menu_rate(i));
+	}
+
 	// The offer on this dish for the open order now (D-361), or null; none on a staff meal.
 	offer_now(i) {
 		const o = this.order;
-		if (!o || o.staff_meal || !this.menu) return null;
+		if (!o || o.staff_meal || !this.menu || i.open_price) return null;
 		return best_offer(this.menu.offers, i, o.order_type, this.menu_rate(i));
 	}
 
 	offer_tag(i) {
+		if (i.open_price) return "";
 		const off = this.offer_now(i);
 		if (!off) {
 			// A quantity offer running now (D-363) that this dish counts for: its name, the price is the same.
@@ -4487,7 +4494,7 @@ class RestoFloor {
 		const t = norm(txt);
 		return this.menu.items.filter(
 			(i) =>
-				this.menu_rate(i) != null &&
+				(i.open_price || this.menu_rate(i) != null) &&
 				(!this._group || i.item_group === this._group || txt) &&
 				(!t || norm(i.item_name).includes(t) || norm(i.item_code).includes(t) || (i.barcodes || []).includes(txt))
 		);
@@ -4768,6 +4775,8 @@ class RestoFloor {
 		if (this.sold_out_codes().has(item.item_code)) {
 			return frappe.show_alert({ message: __("{0} is sold out today", [esc(item.item_name)], "Resto Sold Out"), indicator: "orange" });
 		}
+		// A staff meal is at cost: no price to type.
+		if (item.open_price && !this.order.staff_meal) return this.open_price_dialog(item);
 		if (!item.has_modifiers) return this.tap_item(item);
 		if (!this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
 		const groups = await call("get_modifiers", { item_code: item.item_code });
@@ -4810,6 +4819,133 @@ class RestoFloor {
 		d.show();
 	}
 
+	// A dish with an open price (D-366): the cashier types its price and what it is.
+	async open_price_dialog(item) {
+		if (this._printing) return this.printing_wait();
+		if (!this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
+		if (!this.floor.roles.cashier) return frappe.msgprint(__("Only a cashier can add a dish with an open price"));
+		const order = this.order.name;
+		const groups = item.has_modifiers ? await call("get_modifiers", { item_code: item.item_code }) : [];
+		const most = flt(item.open_price_max);
+		const d = new frappe.ui.Dialog({
+			title: esc(item.item_name),
+			fields: [
+				{
+					fieldname: "price",
+					fieldtype: "Currency",
+					label: __("Price of One"),
+					reqd: 1,
+					default: this.menu_rate(item) || undefined,
+					description: most ? __("Above {0} a manager approves it", [money(most)]) : "",
+				},
+				{ fieldname: "qty", fieldtype: "Float", label: __("Qty"), default: 1, reqd: 1 },
+				{ fieldname: "notes", fieldtype: "Small Text", label: __("Kitchen Note"), description: __("What it is: the weight, the cut, how it is made. It prints for the kitchen and on the bill.") },
+				...this.option_fields(groups),
+			],
+			primary_action_label: __("Add", null, "Resto"),
+			primary_action: async (v) => {
+				const price = flt(v.price, 2);
+				const qty = flt(v.qty);
+				if (price <= 0 || qty <= 0) return frappe.show_alert({ message: __("Type a price and a quantity above zero"), indicator: "orange" });
+				if (d._busy) return;
+				d._busy = true;
+				try {
+					const options = this.options_picked(groups, v);
+					if (most && price > most + 0.005) {
+						// The PIN is never kept on the device: with no connection this price waits.
+						if (this.offline) return frappe.msgprint(__("A price above {0} needs a manager's approval: add it once the connection is back", [money(most)]));
+						const ok = await ask_approval(this.floor, __("{0} at {1}, above {2}", [item.item_name, money(price), money(most)]));
+						if (!ok || !(await this.settled())) return;
+						const items = [this.open_item(item, price, qty, v.notes, options)];
+						const key = JSON.stringify(items.map((x) => ({ ...x, open_id: null })));
+						// Pressed again after a dropped answer: added once.
+						if (d._op_key !== key) {
+							d._op = frappe.utils.get_random(20);
+							d._op_key = key;
+						}
+						const view = await call("add_items", { order, items, view: 1, op: d._op, ...ok }, false, 20000);
+						d.hide();
+						frappe.utils.play_sound("click");
+						if (this.order && this.order.name === order) this.show_view(view);
+						return;
+					}
+					d.hide();
+					if (this.order && this.order.name === order) this.add_open(item, price, qty, v.notes, options);
+				} catch (e) {
+					// refused or not connected: the message is shown and the dialog keeps what was typed
+				} finally {
+					d._busy = false;
+				}
+			},
+		});
+		d.show();
+	}
+
+	open_item(item, price, qty, notes, options) {
+		return {
+			item_code: item.item_code,
+			qty,
+			price,
+			notes: (notes || "").trim(),
+			modifiers: (options || []).map(({ group, option }) => ({ group, option })),
+			open_id: frappe.utils.get_random(16), // finds its change while it waits on this device
+		};
+	}
+
+	// On the screen at once, then sent; with no connection it waits on this device like any other dish.
+	add_open(item, price, qty, notes, options) {
+		const o = this.order;
+		const sent = this.open_item(item, price, qty, notes, options);
+		const extra = (options || []).reduce((s, x) => s + flt(x.price), 0);
+		const amount = Math.round(qty * (price + extra) * 100) / 100;
+		this.flush_taps(false);
+		o.items.push({
+			name: `__new_${frappe.utils.get_random(8)}`,
+			item_code: item.item_code,
+			item_name: item.item_name,
+			qty,
+			rate: price,
+			amount,
+			kitchen_status: "Not Sent",
+			modifiers: JSON.stringify(sent.modifiers),
+			modifiers_text: (options || []).map((x) => x.option).join(", "),
+			modifiers_amount: extra,
+			notes: sent.notes,
+			open_price_by: frappe.session.user,
+			open_id: sent.open_id,
+			ordered_at: frappe.datetime.now_datetime(),
+			_pending: 1,
+		});
+		o.net_total = Math.round((flt(o.net_total) + amount) * 100) / 100;
+		this._gen++;
+		this._show_code = item.item_code;
+		frappe.utils.play_sound("click");
+		this.render_lines();
+		return this.sync_call("add_items", { order: o.name, items: [sent] }, `${fmt_qty(qty)} × ${item.item_name} · ${money(price)}`);
+	}
+
+	// + and − on one still waiting on this device: its own change is corrected, or dropped at zero.
+	step_open(line, step) {
+		const o = this.order;
+		if (line.kitchen_status !== "Not Sent") {
+			return frappe.show_alert({ message: __("Printed for the kitchen: it is taken off once the connection is back", null, "Resto Offline"), indicator: "orange" });
+		}
+		const list = outbox();
+		const mine = (j) => j && j.method === "add_items" && j.args && Array.isArray(j.args.items) && j.args.items.some((x) => x.open_id === line.open_id);
+		const job = list.find(mine);
+		if (!job || job.kept || job.op === this._sending_op) return frappe.show_alert({ message: __("Being saved: try again in a moment"), indicator: "blue" });
+		const qty = Math.max(flt(line.qty) + step, 0);
+		set_outbox(qty ? list.map((j) => (mine(j) ? { ...j, args: { ...j.args, items: j.args.items.map((x) => ({ ...x, qty })) } } : j)) : list.filter((j) => !mine(j)));
+		const amount = Math.round(qty * (flt(line.rate) + flt(line.modifiers_amount)) * 100) / 100;
+		this._gen++;
+		o.net_total = Math.round((flt(o.net_total) - flt(line.amount) + amount) * 100) / 100;
+		line.qty = qty;
+		line.amount = amount;
+		if (!qty) o.items = o.items.filter((x) => x !== line);
+		if (o.temp) this.save_temps();
+		this.render_lines();
+	}
+
 	render_lines() {
 		const o = this.order;
 		this.render_kitchen_state();
@@ -4844,6 +4980,7 @@ class RestoFloor {
 				d.set_offer && !voided
 					? `<span class="rf-ok rf-oline">${flt(d.set_offer_amount) && !d.combo ? __("Offer: {0}, −{1}", [esc(d.set_offer), money(d.set_offer_amount)], "Resto Offer") : d.combo ? __("Combo: {0}", [esc(d.set_offer)], "Resto Offer") : __("In the offer: {0}", [esc(d.set_offer)], "Resto Offer")}</span>`
 					: "",
+				d.open_price_by && !o.staff_meal ? __("Open Price", null, "Resto") : "",
 				d.notes ? `✎ ${esc(d.notes)}` : "",
 			].filter(Boolean);
 			const slug = (d.kitchen_status || "").replace(/ /g, "");
@@ -5011,6 +5148,7 @@ class RestoFloor {
 
 	// + on a line just tapped is one more tap; − (or the bin) takes back taps not sent yet.
 	step_pending(line, step) {
+		if (line.open_id) return this.step_open(line, step);
 		if (step > 0) return this.tap_item({ item_code: line.item_code, item_name: line.item_name, rate: line.rate });
 		const taps = this._taps || [];
 		const n = Math.round(-step);
@@ -5084,7 +5222,7 @@ class RestoFloor {
 				price: off_price(d.rate, d.line_discount_percentage),
 				discounted: !!flt(d.line_discount_percentage),
 				at: d.ordered_at ? frappe.datetime.str_to_obj(d.ordered_at) : new Date(),
-				void: d.kitchen_status === "Void" || !!d.combo,
+				void: d.kitchen_status === "Void" || !!d.combo || !!d.open_price_by,
 			}))
 			.filter((l) => !l.void);
 	}

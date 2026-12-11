@@ -5,7 +5,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import delivery, pricing, set_offers, sides
+from resto.resto import delivery, open_price, pricing, set_offers, sides
 from resto.resto.utils import CASHIER, MANAGER, WAITER, get_settings, has_role
 
 ACTIVE = ("Open", "Bill Requested")
@@ -51,7 +51,7 @@ SERVER_HEADER_FIELDS = (
 # Changes that make a printed bill wrong.
 BILL_FIELDS = ("discount_amount", "service_charge_percent", "delivery_fee", "customer", "net_total")
 BILL_LINE_FIELDS = ("qty", "rate", "modifiers_amount", "sides_amount", "kitchen_status", "billed_qty", "line_discount_percentage", "set_offer_amount")
-SERVER_LINE_FIELDS = ("kitchen_status", "station", "ticket", "sent_at", "billed_qty", "void_reason", "voided_by", "sides", "sides_text", "sides_qty", "sides_extras", "sides_amount", "void_waste", "sides_free", "sides_free_by", "sides_free_value", "line_discount_percentage", "line_discount_amount", "line_discount_reason", "line_discount_by", "resto_offer", "set_offer", "set_offer_units", "set_offer_amount", "combo", "ordered_at")
+SERVER_LINE_FIELDS = ("kitchen_status", "station", "ticket", "sent_at", "billed_qty", "void_reason", "voided_by", "sides", "sides_text", "sides_qty", "sides_extras", "sides_amount", "void_waste", "sides_free", "sides_free_by", "sides_free_value", "line_discount_percentage", "line_discount_amount", "line_discount_reason", "line_discount_by", "resto_offer", "set_offer", "set_offer_units", "set_offer_amount", "combo", "ordered_at", "open_price_by")
 
 
 class RestoOrder(Document):
@@ -228,7 +228,9 @@ class RestoOrder(Document):
 		offers.set_on(row, *offers.for_line(self, row.item_code))
 
 	def line_rate(self, item_code):
-		return pricing.order_rate(item_code, self.price_list, self.flags.resto_base_price_list)
+		# A staff meal is at cost: a dish with an open price needs none on the list for it (D-366).
+		free = cint(self.get("staff_meal")) and open_price.is_open(item_code)
+		return pricing.order_rate(item_code, self.price_list, self.flags.resto_base_price_list, throw=not free)
 
 	def validate_order_type(self):
 		if (
@@ -329,7 +331,7 @@ class RestoOrder(Document):
 								row.idx, frappe.bold(row.item_name or row.item_code)
 							)
 						)
-				if reprice and row.kitchen_status != VOID:
+				if reprice and row.kitchen_status != VOID and not row.get("open_price_by"):
 					row.rate = self.line_rate(row.item_code)
 					self.reprice_offer(row)
 				continue
@@ -346,10 +348,12 @@ class RestoOrder(Document):
 				frappe.throw(_("Row {0}: item {1} cannot be sold").format(row.idx, frappe.bold(row.item_code)))
 			row.item_name = item.item_name
 			if not old and row.flags.resto_rate is not None:
-				# The rest of a line split by Resto's own server code keeps the line's price (D-219).
+				# The rest of a line split by Resto's own server code keeps the line's price (D-219); a
+				# dish with an open price has the one typed, checked by open_price.typed (D-366).
 				row.rate = row.flags.resto_rate
-			elif not old or old.item_code != row.item_code or reprice:
-				# Prices always come from the price list, never from the screen.
+			elif not old or old.item_code != row.item_code or (reprice and not row.get("open_price_by")):
+				# Every other price comes from the price list, never from the screen.
+				row.open_price_by = None
 				row.rate = self.line_rate(row.item_code)
 				if old and reprice:
 					self.reprice_offer(row)

@@ -17,6 +17,7 @@ def execute(filters=None):
 		"Item Discounts": item_discounts,
 		"Free Extras": free_extras,
 		"Delivery Fees": delivery_fees,
+		"Open Price": open_prices,
 		"Cancelled Orders": cancelled_orders,
 		"Cancelled Invoices": cancelled_invoices,
 	}[kind](filters)
@@ -178,6 +179,39 @@ def delivery_fees(filters):
 		{"label": _("Delivery Fees Changed"), "value": len(data), "datatype": "Int"},
 		{"label": _("Waived"), "value": sum(1 for d in data if not flt(d.fee)), "datatype": "Int"},
 		{"label": _("Less than the areas' fees"), "value": sum(flt(d.less_by) for d in data), "datatype": "Currency", "indicator": "Orange"},
+	]
+	return columns, data, None, None, summary
+
+
+def open_prices(filters):
+	"""Dishes whose price the cashier typed (D-366), with who typed it and what for."""
+	data = frappe.db.sql(
+		"""
+		select date(o.opened_at) as date, o.name as resto_order, oi.item_code, oi.item_name, oi.notes, oi.qty,
+			oi.rate, oi.amount, oi.open_price_by as typed_by, o.status as order_status
+		from `tabResto Order Item` oi join `tabResto Order` o on o.name = oi.parent
+		where o.company = %(company)s and ifnull(oi.open_price_by, '') != '' and oi.kitchen_status != 'Void'
+			and o.status not in ('Cancelled', 'Merged') and date(o.opened_at) between %(from_date)s and %(to_date)s
+		order by o.opened_at, oi.idx
+		""",
+		filters,
+		as_dict=True,
+	)
+	columns = [
+		{"fieldname": "date", "label": _("Date"), "fieldtype": "Date", "width": 100},
+		link("resto_order", _("Order"), "Resto Order"),
+		link("item_code", _("Item"), "Item"),
+		{"fieldname": "item_name", "label": _("Item Name"), "fieldtype": "Data", "width": 150},
+		{"fieldname": "notes", "label": _("Kitchen Note"), "fieldtype": "Data", "width": 180},
+		{"fieldname": "qty", "label": _("Qty"), "fieldtype": "Float", "width": 70},
+		{"fieldname": "rate", "label": _("Price Typed"), "fieldtype": "Currency", "width": 110},
+		{"fieldname": "amount", "label": _("Amount"), "fieldtype": "Currency", "width": 110},
+		link("typed_by", _("Price Typed By"), "User"),
+		{"fieldname": "order_status", "label": _("Order Status"), "fieldtype": "Data", "width": 100},
+	]
+	summary = [
+		{"label": _("Dishes with an Open Price"), "value": sum(flt(d.qty) for d in data), "datatype": "Float"},
+		{"label": _("Amount"), "value": sum(flt(d.amount) for d in data), "datatype": "Currency"},
 	]
 	return columns, data, None, None, summary
 

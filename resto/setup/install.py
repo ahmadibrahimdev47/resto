@@ -162,6 +162,29 @@ CUSTOMER_FIELDS = {
 	]
 }
 
+# A dish whose price the cashier types (D-366), while Resto Settings allows it.
+OPEN_PRICE_FIELDS = {
+	"Item": [
+		{
+			"fieldname": "resto_open_price",
+			"fieldtype": "Check",
+			"label": "Open Price",
+			"insert_after": "is_sales_item",
+			"depends_on": "is_sales_item",
+			"description": "The cashier types this dish's price when adding it to an order (Resto Settings must allow it). A price on the price list is only proposed.",
+		},
+		{
+			"fieldname": "resto_open_price_max",
+			"fieldtype": "Currency",
+			"label": "Highest Price with No Approval",
+			"insert_after": "resto_open_price",
+			"depends_on": "resto_open_price",
+			"non_negative": 1,
+			"description": "A higher price needs a manager's approval. Empty: any price.",
+		},
+	]
+}
+
 SALES_INVOICE_FIELDS = {
 	"Sales Invoice": [
 		# The cashier's shift the bill was settled in (D-203): its closing counts this invoice.
@@ -370,6 +393,7 @@ def setup():
 	make_roles()
 	create_custom_fields(SALES_INVOICE_FIELDS, update=True)
 	create_custom_fields(CUSTOMER_FIELDS, update=True)
+	create_custom_fields(OPEN_PRICE_FIELDS, update=True)
 	create_custom_fields(PAYMENT_ENTRY_FIELDS, update=True)
 	create_custom_fields(EMPLOYEE_FIELDS, update=True)
 	create_custom_fields(STOCK_ENTRY_FIELDS, update=True)

@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, nowdate
 
-from resto.resto import approval, billing, combos, delivery, kitchen, offers, packaging, pricing, printing, shift, sides, sold_out
+from resto.resto import approval, billing, combos, delivery, kitchen, offers, open_price, packaging, pricing, printing, shift, sides, sold_out
 from resto.resto.doctype.resto_modifier_group.resto_modifier_group import groups_for_item
 from resto.resto.doctype.resto_order.resto_order import ACTIVE, default_service_percent, discount_limit
 from resto.resto.utils import (
@@ -455,6 +455,10 @@ def menu_data():
 	for own in type_prices.values():
 		for code, rate in own.items():
 			prices.setdefault(code, None)
+	# A dish with an open price (D-366) is on the menu with no price too: the cashier types it.
+	open_dishes = open_price.dishes(settings)
+	for code in open_dishes:
+		prices.setdefault(code, None)
 
 	allowed_groups = None
 	if settings.menu_item_group:
@@ -483,6 +487,7 @@ def menu_data():
 					# The order type's price where it has its own (else the base rate above).
 					"rates": {t: own[it.name] for t, own in type_prices.items() if it.name in own},
 					"has_modifiers": bool(groups_for_item(it.name)),
+					**({"open_price": 1, "open_price_max": open_dishes[it.name]} if it.name in open_dishes else {}),
 				}
 			)
 	# The dishes' barcodes (Item Barcode), so a scanned code finds its dish on the floor.
@@ -808,6 +813,7 @@ def _plain_unsent_line(doc, it, offer=None, percent=0):
 			and not d.sides
 			and not d.get("sides_extras")
 			and not d.get("combo")
+			and not d.get("open_price_by")
 			and not flt(d.billed_qty)
 			# An item discount was given for its dishes, not for more (D-271); an offer's is the same for each.
 			and offers.same(d, offer, percent)
@@ -817,12 +823,13 @@ def _plain_unsent_line(doc, it, offer=None, percent=0):
 
 
 @frappe.whitelist(methods=["POST"])
-def add_items(order, items, view=0, op=None, kitchen_printed=0, made_at=None):
+def add_items(order, items, view=0, op=None, kitchen_printed=0, made_at=None, approver=None, pin=None):
 	"""Add dishes; several taps come together in one call (D-210). view: return the order as the
 	floor shows it, instead of its name. op: the change's id, so a retry adds nothing (D-213).
 	kitchen_printed: these dishes were on a kitchen ticket printed without a connection (D-219): they
 	were cooked, so they are recorded even if the shift closed meanwhile. made_at: when they were
-	ordered on a device with no connection (D-360), for the offers running then (D-361)."""
+	ordered on a device with no connection (D-360), for the offers running then (D-361). approver and
+	pin: a manager's, for an open price above the dish's highest one (D-366)."""
 	require_role(WAITER, CASHIER)
 	doc, done = _get_order_once(order, op)
 	if done:
@@ -837,9 +844,11 @@ def add_items(order, items, view=0, op=None, kitchen_printed=0, made_at=None):
 	for i, it in enumerate(items):
 		qty = flt(it.get("qty") or 1)
 		part = parts.get(i)
-		# A combo's dish has its share of the combo's price, and no other offer.
-		offer, percent = (None, 0) if part else offers.for_line(doc, it.get("item_code"), at)
-		same = None if part else _plain_unsent_line(doc, it, offer, percent)
+		price = None if part else open_price.typed(doc, it, approver, pin)  # D-366
+		# A combo's dish has its share of the combo's price, and no other offer; an open price none.
+		alone = part or price is not None
+		offer, percent = (None, 0) if alone else offers.for_line(doc, it.get("item_code"), at)
+		same = None if alone else _plain_unsent_line(doc, it, offer, percent)
 		if same and offers.same_sets(same.item_code, doc.order_type, same.get("ordered_at"), at):
 			# The same dish tapped again: one line with more dishes, not a second line.
 			same.qty = flt(same.qty) + qty
@@ -859,6 +868,9 @@ def add_items(order, items, view=0, op=None, kitchen_printed=0, made_at=None):
 				**(part or {}),
 			},
 		)
+		if price is not None:
+			row.flags.resto_rate = price
+			row.open_price_by = frappe.session.user
 		if offer:
 			offers.set_on(row, offer, percent)
 	# More dishes: the table is no longer served and waiting to pay (D-291).

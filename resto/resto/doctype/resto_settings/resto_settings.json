@@ -116,6 +116,7 @@
   "time_offers",
   "quantity_offers",
   "combos",
+  "open_price_items",
   "printing_section",
   "cashier_print_method",
   "cashier_printer",
@@ -860,6 +861,13 @@
    "description": "Some dishes for one price, each from its own choices: a sandwich, a side and a drink. On the menu as a card of their own."
   },
   {
+   "fieldname": "open_price_items",
+   "fieldtype": "Check",
+   "default": "0",
+   "label": "Allow Dishes with an Open Price",
+   "description": "For a dish sold by its weight or made to order: tick Open Price on its Item, and the cashier types its price when adding it. Each price typed is logged."
+  },
+  {
    "fieldname": "printing_section",
    "fieldtype": "Section Break",
    "label": "Printing",
@@ -956,7 +964,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 06:00:00.000000",
+ "modified": "2026-12-12 08:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",
