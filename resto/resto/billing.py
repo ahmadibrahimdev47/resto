@@ -11,7 +11,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import packaging, sides, sources
+from resto.resto import offline, packaging, sides, sources
 from resto.resto.doctype.resto_order.resto_order import discounted
 from resto.resto.utils import CASHIER, get_settings, has_role, publish, require_role
 
@@ -260,6 +260,7 @@ def build_invoice(order, lines=None, customer=None):
 			"resto_order": order.name,
 			"resto_order_type": order.order_type,
 			"resto_table": order.resto_table,
+			"resto_offline_no": offline.numbers_of(order),
 			"resto_waiter": order.waiter,
 			"resto_guests": 0 if cint(guests_billed) else cint(order.guests),
 			"remarks": _("Restaurant order {0}").format(order.name),

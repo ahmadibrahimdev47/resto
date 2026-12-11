@@ -1042,7 +1042,7 @@ def send_to_kitchen(order, printed=None, view=0, op=None, printed_at=None, lines
 		tickets = kitchen.send_lines(doc)
 	_save(doc)
 	if printed is not None:
-		_note_printed_here(doc, tickets, budget)
+		_note_printed_here(doc, tickets, _printed_at(doc, printed_at))
 	return _order_view(doc) if cint(view) else [t.name for t in tickets]
 
 
@@ -1058,7 +1058,7 @@ def _printed_at(order, printed_at):
 	return at
 
 
-def _note_printed_here(order, tickets, budget):
+def _note_printed_here(order, tickets, printed_at):
 	"""What a device printed without a connection, on the order's timeline: what was recorded, and what
 	was printed but not found unsent here (taken off or sent meanwhile on another screen): the kitchen
 	may have made it, so the cashier checks it."""
@@ -1077,6 +1077,9 @@ def _note_printed_here(order, tickets, budget):
 				", ".join(f"{v:g} × {names[k]}" for k, v in left.items())
 			),
 		)
+		from resto.resto.offline import log_printed_left
+
+		log_printed_left(order, left, printed_at)
 
 
 @frappe.whitelist(methods=["POST"])

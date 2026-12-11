@@ -173,6 +173,7 @@ class RestoAnalytics {
 			"Resto Table Analysis",
 			"Resto Voids and Discounts",
 			"Resto Kitchen vs Invoices",
+			"Resto Offline Orders",
 			"Resto Waste Analysis",
 			"Resto Customer Insights",
 			"Resto Returning Customers",

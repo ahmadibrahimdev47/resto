@@ -18,6 +18,8 @@ from frappe.utils import add_days, cint, get_datetime, now_datetime
 from resto.resto.utils import CASHIER, HOST, WAITER, get_settings, has_role, require_role
 
 ACTIVE = ("Open", "Bill Requested")
+# In a log's details: dishes on a device's paper that are not on the order.
+PRINTED_LEFT = "printed_left"
 ORDER_TYPES = ("Dine In", "Takeaway", "Delivery")
 # A device's clock is trusted for when it opened the order, within these bounds.
 MAX_AGE_DAYS = 3
@@ -196,6 +198,48 @@ def sync_offline_order(
 
 	publish("order", order=doc.name)
 	return _answer(doc.name, view)
+
+
+def numbers_of(order):
+	"""The temporary numbers on an order's papers (D-362): its own, and those of the orders merged
+	into it (their kitchen tickets keep them). On each of its invoices, to match paper with bill."""
+	numbers = [order.get("offline_no")]
+	if order.name:
+		numbers += frappe.get_all(
+			"Resto Kitchen Ticket",
+			filters={"resto_order": order.name, "offline_no": ("is", "set")},
+			pluck="offline_no",
+			order_by="sent_at asc",
+		)
+	return ", ".join(dict.fromkeys(n for n in numbers if n))[:140] or None
+
+
+def log_printed_left(order, left, printed_at=None):
+	"""Dishes a device printed for the kitchen with no connection that are not on the order (taken off
+	or sent meanwhile on another screen): the kitchen may have made what nobody pays for, so they are
+	listed for review and in the report of the interruption (D-362)."""
+	log = frappe.get_doc(
+		{
+			"doctype": "Resto Offline Log",
+			# A send is recorded once (its op), so this is too.
+			"offline_ref": f"left-{frappe.generate_hash(length=20)}",
+			"kind": "Change",
+			"status": "Needs Review",
+			"resto_order": order.name,
+			"temp_no": order.get("offline_no"),
+			"user": frappe.session.user,
+			"made_at": printed_at or now_datetime(),
+			"synced_at": now_datetime(),
+			"message": _("Printed for the kitchen but not on the order: {0}").format(
+				", ".join(f"{qty:g} × {frappe.get_cached_value('Item', item, 'item_name') or item}" for item, qty in left.items())
+			),
+			"details": json.dumps(
+				{"method": PRINTED_LEFT, "args": {"items": [{"item_code": item, "qty": qty} for item, qty in left.items()]}}
+			),
+		}
+	)
+	log.flags.ignore_permissions = True
+	log.insert()
 
 
 @frappe.whitelist(methods=["POST"])

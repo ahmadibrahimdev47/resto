@@ -12,6 +12,7 @@
   "order_type",
   "resto_table",
   "order_no",
+  "offline_no",
   "send_round",
   "station",
   "daily_no",
@@ -20,6 +21,7 @@
   "status",
   "waiter",
   "printed",
+  "printed_offline",
   "print_claimed_at",
   "times_section",
   "sent_at",
@@ -129,6 +131,15 @@
    "read_only": 1,
    "no_copy": 1,
    "label": "Printed"
+  },
+  {
+   "fieldname": "printed_offline",
+   "fieldtype": "Check",
+   "label": "Printed on the Device",
+   "read_only": 1,
+   "no_copy": 1,
+   "in_standard_filter": 1,
+   "description": "Printed by the floor screen's device while it had no connection to the server."
   },
   {
    "fieldname": "print_claimed_at",
@@ -243,6 +254,16 @@
    "description": "The order's number in its business day: the same on every ticket of the order, its bill and receipt."
   },
   {
+   "fieldname": "offline_no",
+   "fieldtype": "Data",
+   "label": "Temporary No.",
+   "read_only": 1,
+   "no_copy": 1,
+   "search_index": 1,
+   "in_standard_filter": 1,
+   "description": "The number on its paper: printed on a device with no connection to the server, before the order had its own."
+  },
+  {
    "fieldname": "send_round",
    "fieldtype": "Int",
    "label": "Send Round",
@@ -255,7 +276,7 @@
  "is_submittable": 0,
  "istable": 0,
  "links": [],
- "modified": "2026-11-28 17:00:00.000000",
+ "modified": "2026-12-11 23:30:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Kitchen Ticket",
@@ -309,5 +330,5 @@
  "sort_order": "DESC",
  "states": [],
  "track_changes": 1,
- "search_fields": "resto_order,station,status"
+ "search_fields": "resto_order,station,status,offline_no"
 }

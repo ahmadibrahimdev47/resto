@@ -3321,6 +3321,8 @@ class RestoFloor {
 			? `<span class="rf-ono rf-temp">${temp_label(o)}</span> · ${where}`
 			: where;
 		const sub = [o.temp ? __("Saved on the server once the connection is back", null, "Resto Offline") : esc(o.name)];
+		// The number its papers printed with no connection carry (D-362).
+		if (o.offline_no && !o.temp) sub.push(__("its temporary number was {0}", [esc(o.offline_no)], "Resto Offline"));
 		if (o.order_type === "Dine In") sub.push(__("{0} guests", [o.guests]));
 		if (o.opened_at) sub.push(__("for {0}", [dur(minutes_since(o.opened_at))]));
 		const state = this.order_state(o);

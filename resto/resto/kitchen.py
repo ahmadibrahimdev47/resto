@@ -221,6 +221,10 @@ def _make_ticket(order, station, ticket_type, rows, now, printed=False):
 	if printed:
 		# Already on paper from the floor screen (D-219): no printer prints it again.
 		ticket.printed = 1
+		# Kept with it, whatever the order becomes (merged, moved, billed in parts): the paper in the
+		# kitchen is matched to its order and invoices by this number (D-362).
+		ticket.printed_offline = 1
+		ticket.offline_no = order.get("offline_no")
 	ticket.flags.ignore_permissions = True
 	ticket.insert()
 	if printed:
@@ -454,7 +458,7 @@ def get_tickets(station=None, include_done_minutes=15):
 	fields = [
 		"name", "resto_order", "order_type", "resto_table", "station", "ticket_type", "status", "waiter",
 		"sent_at", "started_at", "ready_at", "served_at", "printed", "daily_no", "order_no", "send_round",
-		"recalled_at",
+		"recalled_at", "offline_no",
 	]
 	cond = {"station": station} if station else {}
 	now = now_datetime()
@@ -518,6 +522,7 @@ def get_tickets(station=None, include_done_minutes=15):
 				"printed": cint(t.printed),
 				"daily_no": t.daily_no,
 				"order_no": t.order_no,
+				"offline_no": t.offline_no,
 				"send_round": t.send_round,
 				"recalled_at": t.recalled_at,
 				"items": [
@@ -640,7 +645,8 @@ DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "012345678901
 def kds_day_tickets(station=None, search=None, status=None, before_at=None, before_name=None):
 	"""Today's tickets (the business day) of a station, or of all, newest first and a page at a time
 	(the next page: those before the last one shown), for the kitchen screen's "Today's Tickets".
-	Found by the order's number, or the table ("5" finds T5 too, not 15)."""
+	Found by the order's number, the temporary number on a paper printed with no connection, or the
+	table ("5" finds T5 too, not 15)."""
 	require_role(KITCHEN, WAITER, CASHIER)
 	cond = ["sent_at >= %(day)s"]
 	args = {"day": business_day_start(now_datetime())}
@@ -659,13 +665,13 @@ def kds_day_tickets(station=None, search=None, status=None, before_at=None, befo
 			cond.append("(order_no = %(no)s or resto_table = %(s)s or resto_table regexp %(re)s)")
 		else:
 			args["like"] = "%" + search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-			cond.append("(resto_table = %(s)s or resto_table like %(like)s)")
+			cond.append("(resto_table = %(s)s or resto_table like %(like)s or offline_no like %(like)s)")
 	if before_at and before_name:
 		cond.append("(sent_at < %(ba)s or (sent_at = %(ba)s and name < %(bn)s))")
 		args.update(ba=get_datetime(before_at), bn=before_name)
 	tickets = frappe.db.sql(
 		f"""select name, resto_order, order_type, resto_table, station, ticket_type, status, sent_at,
-			served_at, printed, daily_no, order_no, send_round
+			served_at, printed, daily_no, order_no, offline_no, send_round
 		from `tabResto Kitchen Ticket` where {" and ".join(cond)}
 		order by sent_at desc, name desc limit {DAY_PAGE + 1}""",
 		args,

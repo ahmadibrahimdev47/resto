@@ -158,8 +158,10 @@ class RestoKitchen {
 	// which addition this is ("Addition 2" for the second send); older tickets keep the station number.
 	number(t) {
 		if (!t.order_no) return t.daily_no ? `<span class="rk-no">#${t.daily_no}</span> ` : "";
+		// Its paper, printed on a device with no connection, carries the temporary number (D-362).
+		const temp = t.offline_no ? ` <span class="rk-round">${__("Temporary {0}", [frappe.utils.escape_html(t.offline_no)], "Resto Offline")}</span>` : "";
 		const round = cint(t.send_round) > 1 ? ` <span class="rk-round">${__("Addition {0}", [t.send_round])}</span>` : "";
-		return `<span class="rk-no">${__("Order {0}", [t.order_no], "Resto")}</span>${round} `;
+		return `<span class="rk-no">${__("Order {0}", [t.order_no], "Resto")}</span>${temp}${round} `;
 	}
 
 	render() {

@@ -205,9 +205,21 @@ SALES_INVOICE_FIELDS = {
 			"no_copy": 1,
 		},
 		{
+			# The number on the papers of an order made with no connection (D-362).
+			"fieldname": "resto_offline_no",
+			"fieldtype": "Data",
+			"label": "Temporary No.",
+			"insert_after": "resto_table",
+			"read_only": 1,
+			"no_copy": 1,
+			"print_hide": 1,
+			"search_index": 1,
+			"in_standard_filter": 1,
+		},
+		{
 			"fieldname": "resto_column_break",
 			"fieldtype": "Column Break",
-			"insert_after": "resto_table",
+			"insert_after": "resto_offline_no",
 		},
 		{
 			"fieldname": "resto_waiter",
