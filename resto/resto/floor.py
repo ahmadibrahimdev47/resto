@@ -117,6 +117,8 @@ def get_floor():
 			"bill_grand_total",
 			"rebill",
 			"order_no",
+			"offline_no",
+			"resto_offline_conflict",
 			"staff_meal",
 			"staff_for",
 			"served_marked_at",
@@ -169,7 +171,8 @@ def get_floor():
 		_set_served_state(o, cint(lines), cint(served), last_served.get(o.name), now)
 
 	# An order whose invoice was cancelled after the guests left is listed apart, not on the table.
-	by_table = {o.resto_table: o for o in orders if o.resto_table and not o.rebill}
+	# So is one saved from a device with no connection after another order took its table (D-360).
+	by_table = {o.resto_table: o for o in orders if o.resto_table and not o.rebill and not o.resto_offline_conflict}
 	paid_waiting = _paid_waiting(now)
 
 	reservations = frappe.get_all(
@@ -212,11 +215,14 @@ def get_floor():
 	alerts = kitchen.print_alerts()
 	return {
 		"halls": halls,
-		"orders": [o for o in orders if o.order_type != "Dine In" or o.rebill],
+		"orders": [o for o in orders if o.order_type != "Dine In" or o.rebill or o.resto_offline_conflict],
 		# Kitchen printing that stopped, shown on the floor too (the kitchen may not look at a screen).
 		"kitchen_print": {"unprinted": len(alerts["unprinted"]), "no_screen": alerts["no_screen"]},
 		"receipt_mode": printing.receipt_mode(),
 		"refresh_seconds": cint(settings.screen_refresh_seconds) or 15,
+		# Full offline mode (D-360): new orders and kitchen tickets on the device while the server is away.
+		"full_offline": cint(settings.get("full_offline")),
+		"server_time": str(now),
 		# No kitchen screen moves the dishes: the order screen shows the kitchen state buttons (D-293).
 		"kitchen_printers_only": cint(settings.get("kitchen_printers_only")),
 		# Paid dine-in tables free themselves when every dish was served (the rule before D-294).
@@ -1452,6 +1458,8 @@ def move_table(order, table):
 		frappe.throw(_("Only dine-in orders have a table"))
 	old = doc.resto_table
 	doc.resto_table = table
+	# Saved offline on a table taken meanwhile (D-360): moved, it is on its new table like any order.
+	doc.resto_offline_conflict = 0
 	_save(doc)
 	frappe.db.sql(
 		"""update `tabResto Kitchen Ticket` set resto_table=%s

@@ -322,7 +322,7 @@ def get_attention(company=None):
 		return None
 	company = company or default_company()
 	now = now_datetime()
-	rows = long_tables(company, now) + late_tickets(now) + unpaid_bills(company, now) + prep_run_out() + auto_transfers(company, now) + below_zero(company)
+	rows = long_tables(company, now) + late_tickets(now) + unpaid_bills(company, now) + prep_run_out() + auto_transfers(company, now) + below_zero(company) + offline_rows()
 	return {"rows": rows, "reorder": reorder_items(company) if reorder_in_attention() else None}
 
 
@@ -523,6 +523,13 @@ def auto_transfers(company, now):
 			"link": list_link("Stock Entry", {"resto_auto_transfer": 1, "docstatus": 1, "company": company}),
 		}
 	]
+
+
+def offline_rows():
+	"""What was saved after a lost connection and needs a look (D-360)."""
+	from resto.resto import offline
+
+	return offline.attention_row()
 
 
 def below_zero_items(company):

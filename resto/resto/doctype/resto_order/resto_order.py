@@ -41,6 +41,10 @@ SERVER_HEADER_FIELDS = (
 	"staff_stock_entry",
 	"staff_cost",
 	"resto_shift",
+	# Saved from a device with no connection (D-360): only through resto.resto.offline.
+	"offline_no",
+	"resto_offline_id",
+	"resto_offline_conflict",
 )
 # Changes that make a printed bill wrong.
 BILL_FIELDS = ("discount_amount", "service_charge_percent", "delivery_fee", "customer", "net_total")
@@ -52,6 +56,9 @@ class RestoOrder(Document):
 	def before_insert(self):
 		self.status = "Open"
 		self.opened_at = now_datetime()
+		if self.flags.resto_offline_opened_at:
+			# Made on a device with no connection (D-360): opened when the device opened it.
+			self.opened_at = self.flags.resto_offline_opened_at
 		settings = get_settings()
 		if not self.flags.resto_api:
 			# A new order made outside Resto's API starts clean: no bill, no invoices, the
@@ -242,7 +249,14 @@ class RestoOrder(Document):
 			frappe.throw(_("Set the Delivery Fee Item in Resto Settings first"))
 
 	def validate_table(self):
-		if not self.resto_table or self.status not in ACTIVE or self.flags.resto_allow_closed or cint(self.rebill):
+		if (
+			not self.resto_table
+			or self.status not in ACTIVE
+			or self.flags.resto_allow_closed
+			or cint(self.rebill)
+			or cint(self.get("resto_offline_conflict"))
+			or self.flags.resto_offline_conflict
+		):
 			# An order re-opened by a cancelled invoice (rebill) keeps its table even if the table
 			# has a new guest by now; it is listed apart on the floor.
 			return

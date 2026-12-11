@@ -69,7 +69,7 @@ function load(server, printer = () => true) {
 			},
 			ui: { Dialog },
 			realtime: { on: () => {} },
-			datetime: { now_datetime: () => "2026-11-25 20:00:00", str_to_user: (s) => s },
+			datetime: { now_datetime: () => "2026-11-25 20:00:00", str_to_user: (s) => s, str_to_obj: (s) => new Date(String(s).replace(" ", "T")) },
 			msgprint: (m) => seen.msgs.push(typeof m === "string" ? m : m.message),
 			show_alert: (m) => seen.alerts.push(m.message || m),
 			call: (opts) => {
@@ -97,7 +97,7 @@ function load(server, printer = () => true) {
 	vm.runInContext(`${SOURCE}\nthis.__t = { RestoFloor, outbox, set_outbox, round_money, sys_round };`, ctx);
 	const { RestoFloor, outbox, set_outbox, round_money, sys_round } = ctx.__t;
 	const floor = Object.create(RestoFloor.prototype);
-	Object.assign(floor, { page: { body: {} }, wrapper: {}, order: null, floor: null, offline: false, _gen: 0 });
+	Object.assign(floor, { page: { body: {} }, wrapper: {}, order: null, floor: null, offline: false, _gen: 0, _temps: {}, _synced: {} });
 	floor.reload_lines = () => Promise.resolve();
 	floor.show_view = () => {};
 	floor.render_lines = () => {};

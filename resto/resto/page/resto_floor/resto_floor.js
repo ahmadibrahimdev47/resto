@@ -48,7 +48,13 @@ function call(method, args, freeze, timeout) {
 				![401, 408, 429].includes(status) &&
 				status < 500 &&
 				!["QueryDeadlockError", "QueryTimeoutError", "CSRFTokenError", "SessionExpired"].includes(exc);
-			done(reject, { network: !refused || !!expired, status });
+			let message = "";
+			try {
+				message = (JSON.parse(json._server_messages || "[]") || []).map((m) => JSON.parse(m).message || "").join(" ");
+			} catch (e) {
+				message = "";
+			}
+			done(reject, { network: !refused || !!expired, status, message: message || String(json.exception || json.exc_type || "") });
 		};
 		if (timeout)
 			timer = setTimeout(() => {
@@ -57,7 +63,7 @@ function call(method, args, freeze, timeout) {
 				if (req && typeof req.abort === "function") req.abort();
 			}, timeout);
 		req = frappe.call({
-			method: API + method,
+			method: method.includes(".") ? method : API + method,
 			args: args || {},
 			freeze: !!freeze,
 			callback: (r) => done(resolve, r.message),
@@ -331,6 +337,84 @@ function set_outbox(list) {
 		// memory only
 	}
 }
+// Full offline mode (D-360): what the floor keeps on this device beside the outbox, in IndexedDB (a
+// reload or a restart keeps it; local storage is too small for the menu): the last floor and menu
+// read from the server, and the orders made with no connection. Never throws: no IndexedDB (a
+// private window), and the screen works from memory while it is open.
+const IDB = (() => {
+	let opening = null;
+	const open = () =>
+		opening ||
+		(opening = new Promise((resolve) => {
+			try {
+				const r = indexedDB.open("resto_offline", 1);
+				r.onupgradeneeded = () => r.result.createObjectStore("kv");
+				r.onsuccess = () => resolve(r.result);
+				r.onerror = () => resolve(null);
+				r.onblocked = () => resolve(null);
+			} catch (e) {
+				resolve(null);
+			}
+		}));
+	const run = async (mode, fn) => {
+		const db = await open();
+		if (!db) return undefined;
+		return new Promise((resolve) => {
+			try {
+				const t = db.transaction("kv", mode);
+				const req = fn(t.objectStore("kv"));
+				t.oncomplete = () => resolve(req ? req.result : undefined);
+				t.onerror = t.onabort = () => resolve(undefined);
+			} catch (e) {
+				resolve(undefined);
+			}
+		});
+	};
+	return {
+		get: (key) => run("readonly", (st) => st.get(key)),
+		// The value is copied when put is called, so it may change afterwards.
+		put: (key, value) => {
+			let copy;
+			try {
+				copy = JSON.parse(JSON.stringify(value));
+			} catch (e) {
+				return Promise.resolve();
+			}
+			return run("readwrite", (st) => st.put(copy, key));
+		},
+	};
+})();
+// This browser's short mark (two letters and a digit), on every temporary number made here, so two
+// devices with no connection never give the same number.
+function device_mark() {
+	try {
+		let m = localStorage.getItem("resto_device_mark");
+		if (!m) {
+			const L = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+			m = L[Math.floor(Math.random() * L.length)] + L[Math.floor(Math.random() * L.length)] + Math.floor(Math.random() * 10);
+			localStorage.setItem("resto_device_mark", m);
+		}
+		return m;
+	} catch (e) {
+		return "X" + Math.floor(Math.random() * 90 + 10);
+	}
+}
+function next_temp_no() {
+	const key = `resto_temp_seq|${device_mark()}`;
+	let n = 1;
+	try {
+		n = cint(localStorage.getItem(key)) + 1;
+		localStorage.setItem(key, String(n));
+	} catch (e) {
+		n = Date.now() % 10000;
+	}
+	return `${device_mark()}-${n}`;
+}
+const TEMP_PREFIX = "OFF-";
+const is_temp = (name) => typeof name === "string" && name.startsWith(TEMP_PREFIX);
+const OFFLINE_API = "resto.resto.offline.";
+const temp_label = (o) => __("Temporary {0}", [esc(o.offline_no || "")], "Resto Offline");
+
 const plain_line = (d) =>
 	d.kitchen_status === "Not Sent" &&
 	(!d.modifiers || d.modifiers === "[]") &&
@@ -350,6 +434,11 @@ class RestoFloor {
 		this.menu = null;
 		this.order = null;
 		this._gen = 0; // bumped by every change made on the screen
+		// Orders made with no connection (D-360), by their temporary name, and the real name of those
+		// saved since; kept in IndexedDB.
+		this._temps = {};
+		this._synced = {};
+		this._temps_ready = this.load_temps();
 		this.make();
 		this.refresh();
 		frappe.realtime.on("resto_update", () => this.schedule_refresh());
@@ -514,6 +603,7 @@ class RestoFloor {
 
 	async refresh() {
 		if (!$(this.wrapper).is(":visible")) return;
+		await this._temps_ready;
 		const seq = (this._refresh_seq = (this._refresh_seq || 0) + 1);
 		const so_seq = this._so_seq;
 		let floor;
@@ -526,12 +616,17 @@ class RestoFloor {
 		} catch (e) {
 			if (e && e.network) {
 				this.set_offline(!server_busy(e));
+				// Opened with no connection (D-360): the floor as it was last read, while full offline mode is on.
+				if (!this.floor) await this.floor_from_snapshot();
 				// Not loaded yet: try again soon (once loaded, the periodic refresh does).
 				if (!this._poll) this._t = setTimeout(() => this.refresh(), 10000);
 			}
 			return;
 		}
 		if (this.offline) this.set_offline(false);
+		// Kept on the device for full offline mode (D-360), then this device's temporary orders on it.
+		this.keep_snapshot(floor);
+		this.apply_temps();
 		// The lock turned off in Resto Settings: a screen locked before opens.
 		if (this._locked && !this.floor.screen_lock) this.unlock_done();
 		if (outbox().length) this.drain();
@@ -885,6 +980,12 @@ class RestoFloor {
 				localStorage.setItem(this.lock_key(), "out"); // the other tabs go to the login page too
 			} catch (e) {
 				// this tab only
+			}
+			// The pages kept for a screen opened with no connection were this user's (D-360).
+			try {
+				if (window.caches) await window.caches.delete("resto-offline-v1");
+			} catch (e) {
+				// none kept
 			}
 			window.location.href = "/login";
 			return true;
@@ -1302,7 +1403,7 @@ class RestoFloor {
 			body = `<span class="rf-tsub">${seats}</span><span class="rf-tfoot rf-thint">${__("Tap to open an order")}</span>`;
 		}
 		return `<button class="rf-tbl ${t.status} ${t.shape === "Round" ? "round" : ""}" data-table="${esc(t.name)}" style="${pos}">
-			<div class="rf-ttop"><b class="rf-tname">${esc(t.name)}</b><span class="rf-spacer"></span><span class="rf-st">${label}</span>${o ? this.more_button(o) : ""}</div>${body}</button>`;
+			<div class="rf-ttop"><b class="rf-tname">${esc(t.name)}</b><span class="rf-spacer"></span><span class="rf-st">${label}</span>${o ? (o.temp ? `<span class="rf-st rf-temp">${temp_label(o)}</span>` : this.more_button(o)) : ""}</div>${body}</button>`;
 	}
 
 	// ------------------------------------------------------------------ card menu (D-320)
@@ -1474,6 +1575,7 @@ class RestoFloor {
 	}
 
 	card_menu(o) {
+		if (o.temp) return this.load_order(o.name); // a temporary order (D-360): only opened
 		const title = o.order_type === "Dine In" && o.resto_table ? __("Table {0}", [esc(o.resto_table)], "Resto") : o.order_no ? __("Order {0}", [o.order_no], "Resto") : esc(o.name);
 		this.menu_dialog(title, this.card_actions(o));
 	}
@@ -1541,11 +1643,11 @@ class RestoFloor {
 			: dine
 				? esc(o.waiter_name || "")
 				: [esc(o.customer_name || __("Walk-in", null, "Resto")), o.phone ? `<bdi dir="ltr">${esc(o.phone)}</bdi>` : ""].filter(Boolean).join(" · ");
-		const title = dine ? __("Table {0}", [esc(o.resto_table)], "Resto") : o.order_no ? __("Order {0}", [o.order_no], "Resto") : esc(o.name);
+		const title = dine ? __("Table {0}", [esc(o.resto_table)], "Resto") : o.order_no ? __("Order {0}", [o.order_no], "Resto") : o.temp ? temp_label(o) : esc(o.name);
 		const state = this.order_state(o);
 		return `<button class="rf-orow ${o.status === "Bill Requested" ? "bill" : ""}" data-order="${esc(o.name)}">
 			<div class="rf-orow1"><b>${title}</b>${dine ? "" : `<span class="rf-st k-${kind}">${o.staff_meal ? __("Staff Meal", null, "Resto") : __(o.order_type, null, "Resto")}</span>`}${!dine && o.order_no ? `<small class="rf-muted">${esc(o.name)}</small>` : ""}
-				<span class="rf-spacer"></span>${o.staff_meal ? "" : `<b class="rs-num">${money(o.bill_grand_total || o.net_total)}</b>`}${this.more_button(o)}</div>
+				${o.temp && dine ? `<span class="rf-st rf-temp">${temp_label(o)}</span>` : ""}<span class="rf-spacer"></span>${o.staff_meal ? "" : `<b class="rs-num">${money(o.bill_grand_total || o.net_total)}</b>`}${o.temp ? "" : this.more_button(o)}</div>
 			<div class="rf-orow2">${state ? `<span class="rf-st dot s-${state[0]}">${state[1]}</span>` : ""}${who ? `<span>${who}</span>` : ""}
 				${o.delivery_status ? `<span>· ${__(o.delivery_status, null, "Resto")}</span>` : ""}
 				<span>${__("for {0}", [dur(o.minutes)])}</span>
@@ -1646,7 +1748,16 @@ class RestoFloor {
 			primary_action_label: __("Open", null, "Resto"),
 			primary_action: async (v) => {
 				d.hide();
-				const name = await call("create_order", { order_type: "Dine In", table: t.name, guests: v.guests }, true);
+				// No connection, full offline mode on (D-360): a temporary order on this device.
+				const temp = { order_type: "Dine In", table: t.name, guests: v.guests };
+				if (this.offline && this.can_go_offline()) return this.new_temp(temp);
+				let name;
+				try {
+					name = await call("create_order", { order_type: "Dine In", table: t.name, guests: v.guests }, true, 15000);
+				} catch (err) {
+					if (err && err.network && this.can_go_offline()) return this.new_temp(temp);
+					throw err;
+				}
 				this.load_order(name);
 			},
 		});
@@ -1898,6 +2009,8 @@ class RestoFloor {
 
 	new_order(order_type) {
 		if (!this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
+		// No connection, full offline mode on (D-360): the customer is typed, not looked up.
+		if (this.offline && this.can_go_offline()) return this.new_temp_dialog(order_type);
 		const d = new frappe.ui.Dialog({
 			title: `${__("New {0} Order", [__(order_type, null, "Resto")])} · ${__("Customer Details")}`,
 			fields: this.customer_fields({}, order_type === "Delivery"),
@@ -1906,7 +2019,14 @@ class RestoFloor {
 				const values = await this.customer_values(d, v);
 				if (!values) return;
 				// Hidden once it worked: what was typed stays if the server refuses.
-				const name = await call("create_order", { order_type, ...values }, true);
+				let name;
+				try {
+					name = await call("create_order", { order_type, ...values }, true, 15000);
+				} catch (err) {
+					if (!(err && err.network && this.can_go_offline())) throw err;
+					d.hide();
+					return this.new_temp({ order_type, customer_name: values.customer_name, phone: values.phone, address: values.address, new_customer: values.new_customer });
+				}
 				d.hide();
 				this.load_order(name);
 			},
@@ -2249,6 +2369,8 @@ class RestoFloor {
 			drawer.push(this.drop_action());
 		}
 		views.push([__("Kitchen Display"), () => frappe.set_route("resto-kitchen")]);
+		// What was saved after the connection was lost (D-360).
+		if (f.full_offline && (r.waiter || r.cashier || r.manager || r.host)) views.push([__("After the Connection Was Lost", null, "Resto Offline"), () => this.offline_review()]);
 		if (r.cashier || r.manager) {
 			// What the drawer and each method should hold now, without closing (D-262).
 			if (s.shift) views.push([__("Shift Summary Now"), () => this.shift_summary()]);
@@ -3114,6 +3236,9 @@ class RestoFloor {
 	// ------------------------------------------------------------------ order panel
 
 	async load_order(name) {
+		// A temporary order saved since (D-360): the real one; one still on this device: from here.
+		if (this._synced[name]) name = this._synced[name];
+		if (this._temps[name]) return this.open_temp(name);
 		if (this.order && this.order.name !== name) this.flush_taps();
 		this._load_seq = (this._load_seq || 0) + 1;
 		const seq = this._load_seq;
@@ -3147,8 +3272,12 @@ class RestoFloor {
 			? __("Table {0}", [esc(o.resto_table)], "Resto")
 			: __(o.order_type, null, "Resto");
 		// The order's number of the day first, as on its kitchen tickets and bill (D-221).
-		const head = o.order_no ? `<span class="rf-ono">${__("Order {0}", [o.order_no], "Resto")}</span> · ${where}` : where;
-		const sub = [esc(o.name)];
+		const head = o.order_no
+			? `<span class="rf-ono">${__("Order {0}", [o.order_no], "Resto")}</span> · ${where}`
+			: o.temp
+			? `<span class="rf-ono rf-temp">${temp_label(o)}</span> · ${where}`
+			: where;
+		const sub = [o.temp ? __("Saved on the server once the connection is back", null, "Resto Offline") : esc(o.name)];
 		if (o.order_type === "Dine In") sub.push(__("{0} guests", [o.guests]));
 		if (o.opened_at) sub.push(__("for {0}", [dur(minutes_since(o.opened_at))]));
 		const state = this.order_state(o);
@@ -3160,7 +3289,7 @@ class RestoFloor {
 		// Periodic refresh: update the order's lines and totals but keep the menu, its search and
 		// any open dialog as they are. Not while changes made on the screen are still on their way
 		// or were made while this was: the screen shows them, and the server's answer replaces it.
-		if (this.syncing()) return;
+		if (this.syncing() || is_temp(name)) return;
 		const gen = this._gen;
 		const order = await call("get_order", { order: name }, false, 20000);
 		if (!this.order || this.order.name !== name) return;
@@ -3244,7 +3373,12 @@ class RestoFloor {
 
 	// A change is put in the outbox and the outbox is sent, in order.
 	sync_call(method, args, label, extra, later) {
-		set_outbox([...outbox(), { op: frappe.utils.get_random(20), method, args, label: label || "", at: Date.now(), ...(extra || {}) }]);
+		// A change of an order made with no connection (D-360): nobody else can have changed that
+		// order, so it is never held back to ask (ok); made offline (off): a refusal is listed for review.
+		const temp = is_temp(args && args.order);
+		const marks = { ...(temp ? { ok: 1, temp: 1 } : {}), ...(temp || this.offline ? { off: 1, at_dt: frappe.datetime.now_datetime() } : {}) };
+		set_outbox([...outbox(), { op: frappe.utils.get_random(20), method, args, label: label || "", at: Date.now(), ...marks, ...(extra || {}) }]);
+		if (temp) this.save_temps();
 		if (this.offline) this.set_offline(true); // the count on the bar
 		return later ? Promise.resolve() : this.drain();
 	}
@@ -3264,6 +3398,11 @@ class RestoFloor {
 					const list = outbox();
 					if (!list.length) break;
 					const job = list[0];
+					// The real order of one made with no connection (D-360), before its own changes.
+					if (job && job.method === "sync_offline_order" && job.op && job.args && job.args.order) {
+						if ((await this.send_temp(job)) === "stop") break;
+						continue;
+					}
 					if (!job || typeof job !== "object" || !job.op || !job.method || !job.args || !job.args.order) {
 						set_outbox(list.slice(1));
 						continue; // not a change this screen made: dropped
@@ -3291,6 +3430,7 @@ class RestoFloor {
 						}
 						this._refusals = (this._refusals || 0) + 1;
 						this.refused(job);
+						if (job.off) this.log_refusal(job, e);
 					} finally {
 						this._sending_op = null;
 					}
@@ -3312,6 +3452,8 @@ class RestoFloor {
 			} finally {
 				if (this._draining === run) this._draining = null;
 			}
+			this.after_sync_note();
+			this.send_logq();
 		})();
 		this._draining = run;
 		return run;
@@ -3414,6 +3556,450 @@ class RestoFloor {
 			.catch(() => {});
 	}
 
+	// ------------------------------------------------------------------ full offline mode (D-360)
+
+	temps_key() {
+		return `resto_offline_temps|${frappe.session.user}`;
+	}
+
+	async load_temps() {
+		try {
+			const kept = await IDB.get(this.temps_key());
+			if (kept && typeof kept === "object") {
+				this._temps = kept.temps || {};
+				this._synced = kept.synced || {};
+				this._logq = kept.logq || [];
+			}
+		} catch (e) {
+			// none kept
+		}
+	}
+
+	save_temps() {
+		clearTimeout(this._temps_t);
+		this._temps_t = setTimeout(() => {
+			// The real names of the last saved ones only (a reload may still open one by its temporary name).
+			const synced = Object.fromEntries(Object.entries(this._synced).slice(-50));
+			IDB.put(this.temps_key(), { temps: this._temps, synced, logq: this._logq || [] });
+		}, 100);
+	}
+
+	snap_key() {
+		return `resto_offline_snap|${frappe.session.user}`;
+	}
+
+	// The floor and the menu as read now, kept for a screen opened with no connection. Written at most
+	// once a minute, and the menu read again every ten.
+	keep_snapshot(floor) {
+		this.register_sw(!!floor.full_offline);
+		if (!floor.full_offline) return;
+		const save = () => {
+			this._snap_saved = Date.now();
+			this._snap_at = Date.now();
+			IDB.put(this.snap_key(), { floor, menu: this.menu, at: Date.now() });
+		};
+		if (!this.menu || Date.now() - (this._menu_at || 0) > 600000) {
+			this._menu_at = Date.now();
+			call("get_menu")
+				.then((menu) => {
+					this.menu = menu;
+					save();
+				})
+				.catch(() => {});
+		}
+		if (Date.now() - (this._snap_saved || 0) > 60000) save();
+		else this._snap_at = Date.now();
+	}
+
+	async floor_from_snapshot() {
+		const snap = await IDB.get(this.snap_key());
+		if (!snap || !snap.floor || !snap.floor.full_offline || this.floor) return;
+		this.floor = snap.floor;
+		this.menu = this.menu || snap.menu || null;
+		this._snap_at = cint(snap.at);
+		this.apply_temps();
+		this.render_floor();
+		this.set_offline(true);
+	}
+
+	// The service worker (resto/public/js/resto_sw.js): the floor opens with no connection while full
+	// offline mode is on; turned off, it goes. A browser keeps one only on HTTPS or localhost.
+	register_sw(on) {
+		if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+		const url = "/api/method/resto.resto.offline.service_worker";
+		if (on && !this._sw) {
+			this._sw = 1;
+			navigator.serviceWorker.register(url, { scope: "/" }).catch((e) => console.warn("resto offline: no service worker", e));
+		} else if (!on && !this._sw_off) {
+			this._sw_off = 1;
+			navigator.serviceWorker
+				.getRegistrations()
+				.then((list) =>
+					list.forEach((r) => {
+						const w = r.active || r.waiting || r.installing;
+						if (w && String(w.scriptURL).includes("resto.resto.offline.service_worker")) r.unregister();
+					})
+				)
+				.catch(() => {});
+		}
+	}
+
+	can_go_offline() {
+		const f = this.floor;
+		return !!(f && f.full_offline && f.can_order && (f.roles.waiter || f.roles.cashier || f.roles.manager));
+	}
+
+	// This device's temporary orders on the floor: a table free on the server is shown taken by one;
+	// the rest are listed with the takeaway and delivery orders.
+	apply_temps() {
+		const f = this.floor;
+		if (!f) return;
+		const tables = f.halls.flatMap((h) => h.tables);
+		f.orders = (f.orders || []).filter((o) => !o.temp);
+		tables.forEach((t) => {
+			if (t.order && t.order.temp) {
+				t.order = null;
+				t.status = t._status0 || "free";
+			}
+		});
+		Object.values(this._temps).forEach((o) => {
+			const sum = this.temp_summary(o);
+			const t = o.resto_table && tables.find((x) => x.name === o.resto_table);
+			if (t && !t.order) {
+				t._status0 = t.status;
+				t.order = sum;
+				t.status = "occupied";
+			} else f.orders.push(sum);
+		});
+	}
+
+	temp_summary(o) {
+		const live = (o.items || []).filter((d) => d.kitchen_status !== "Void");
+		const qty = (list) => list.reduce((n, d) => n + flt(d.qty), 0);
+		return {
+			name: o.name,
+			temp: 1,
+			offline_no: o.offline_no,
+			order_type: o.order_type,
+			resto_table: o.resto_table,
+			status: "Open",
+			guests: o.guests,
+			opened_at: o.opened_at,
+			net_total: o.net_total,
+			waiter_name: o.waiter_name,
+			customer_name: o.customer_name,
+			phone: o.phone,
+			minutes: minutes_since(o.opened_at),
+			dishes: qty(live),
+			unsent_count: live.filter((d) => d.kitchen_status === "Not Sent").length,
+			sent_qty: qty(live.filter((d) => d.kitchen_status === "Sent")),
+		};
+	}
+
+	// The floor drawn again after a temporary order changed (the server's floor is not read meanwhile).
+	redraw_temps() {
+		this.apply_temps();
+		if (this.floor && !this.order) this.render_floor();
+	}
+
+	open_temp(name) {
+		if (this.order && this.order.name !== name) this.flush_taps();
+		this._load_seq = (this._load_seq || 0) + 1;
+		if (!this.menu) {
+			return frappe.msgprint(__("The menu was not read on this device yet: it opens once the connection is back.", null, "Resto Offline"));
+		}
+		this.order = this._temps[name];
+		this.render_order();
+	}
+
+	// A takeaway or delivery order with no connection: the customer typed, looked up once it is saved.
+	new_temp_dialog(order_type) {
+		const delivery = order_type === "Delivery";
+		const d = new frappe.ui.Dialog({
+			title: `${__("New {0} Order", [__(order_type, null, "Resto")])} · ${__("No Connection", null, "Resto Offline")}`,
+			fields: [
+				{ fieldname: "why", fieldtype: "HTML", options: `<p class="text-muted">${__("No connection to the server: the order takes a temporary number and is saved by itself once the server answers. A phone typed here links its customer then.", null, "Resto Offline")}</p>` },
+				{ fieldname: "customer_name", fieldtype: "Data", label: __("Customer Name") },
+				{ fieldname: "phone", fieldtype: "Data", label: __("Phone"), options: "Phone" },
+				...(delivery ? [{ fieldname: "address", fieldtype: "Small Text", label: __("Address") }] : []),
+			],
+			primary_action_label: __("Start", null, "Resto"),
+			primary_action: (v) => {
+				d.hide();
+				this.new_temp({ order_type, customer_name: (v.customer_name || "").trim(), phone: (v.phone || "").trim(), address: (v.address || "").trim(), new_customer: v.phone ? 1 : 0 });
+			},
+		});
+		d.show();
+	}
+
+	new_temp(v) {
+		const f = this.floor;
+		const no = next_temp_no();
+		const name = TEMP_PREFIX + no;
+		const o = {
+			name,
+			temp: 1,
+			offline_no: no,
+			offline_id: frappe.utils.get_random(24),
+			status: "Open",
+			order_type: v.order_type,
+			resto_table: v.order_type === "Dine In" ? v.table || null : null,
+			guests: cint(v.guests) || 1,
+			customer_name: v.customer_name || "",
+			phone: v.phone || "",
+			address: v.address || "",
+			opened_at: frappe.datetime.now_datetime(),
+			items: [],
+			net_total: 0,
+			discount_amount: 0,
+			discount_percentage: 0,
+			service_charge_percent: flt((f.service_percent || {})[v.order_type]),
+			delivery_fee: v.order_type === "Delivery" ? flt(f.delivery_fee) : 0,
+			send_rounds: 0,
+			invoiced_total: 0,
+			invoices: [],
+			waiter_name: f.user_name,
+			staff_meal: 0,
+			sides_enabled: 0,
+		};
+		this._temps[name] = o;
+		this.sync_call(
+			"sync_offline_order",
+			{
+				order: name,
+				offline_id: o.offline_id,
+				order_type: o.order_type,
+				table: o.resto_table,
+				guests: o.guests,
+				customer_name: o.customer_name,
+				phone: o.phone,
+				address: o.address,
+				new_customer: cint(v.new_customer),
+				made_at: o.opened_at,
+				device: device_mark(),
+			},
+			__("New order {0}", [temp_label(o)], "Resto Offline")
+		);
+		this.apply_temps();
+		frappe.show_alert({ message: __("No connection: order {0} is on this device and is saved once the server answers.", [temp_label(o)], "Resto Offline"), indicator: "orange" }, 8);
+		this.open_temp(name);
+	}
+
+	// sync_offline_order, the first change of a temporary order. "stop": no connection, sent again later.
+	async send_temp(job) {
+		this._sending_op = job.op;
+		let r;
+		try {
+			r = await call(OFFLINE_API + "sync_offline_order", { ...job.args, view: 0, op: job.op }, false, 20000);
+		} catch (e) {
+			if (e && e.network) {
+				this._fail = { op: job.op, status: cint(e.status), at: Date.now() };
+				this.set_offline(!server_busy(e));
+				clearTimeout(this._retry);
+				this._retry = setTimeout(() => this.drain(), 5000);
+				return "stop";
+			}
+			this.temp_refused(job, e);
+			return "next";
+		} finally {
+			this._sending_op = null;
+		}
+		// Made: this change is done, and the order's other changes go to the real order.
+		set_outbox(outbox().filter((j) => j.op !== job.op));
+		this.temp_synced(job.args.order, r || {});
+		this._fail = null;
+		this.set_offline(false);
+		this.pending_gone();
+		return "next";
+	}
+
+	// Saved: its changes go to the real order, and the screen shows the real number.
+	temp_synced(temp, r) {
+		const real = r.synced;
+		if (!real) return;
+		this._synced[temp] = real;
+		set_outbox(outbox().map((j) => (j && j.args && j.args.order === temp ? { ...j, args: { ...j.args, order: real } } : j)));
+		delete this._temps[temp];
+		this.save_temps();
+		this._saved_now = (this._saved_now || 0) + 1;
+		if (r.review) this._review_now = (this._review_now || 0) + 1;
+		if (this.order && this.order.name === temp) {
+			Object.assign(this.order, { name: real, order_no: r.order_no, temp: 0 });
+			if (this.$order) this.$order.find(".rf-otitle").html(this.order_title(this.order));
+		}
+		this.redraw_temps();
+	}
+
+	// The server would not make it (full offline mode turned off meanwhile, no right): what was on it
+	// is listed for review, and its changes, which could go nowhere, are dropped.
+	temp_refused(job, e) {
+		const temp = job.args.order;
+		const o = this._temps[temp] || {};
+		const items = (o.items || []).filter((d) => d.kitchen_status !== "Void").map((d) => ({ item_code: d.item_code, item_name: d.item_name, qty: d.qty, kitchen_status: d.kitchen_status }));
+		this.log_refusal({ ...job, args: { ...job.args, items } }, e);
+		set_outbox(outbox().filter((j) => !(j && j.args && j.args.order === temp)));
+		delete this._temps[temp];
+		this.save_temps();
+		if (this.order && this.order.name === temp) this.close_order();
+		this.redraw_temps();
+		frappe.msgprint({
+			title: __("Not Saved"),
+			indicator: "red",
+			message: __("Temporary order {0} was not saved: {1}. Its dishes are listed in «After the Connection Was Lost».", [temp_label(o), esc(e && e.message ? e.message : "")], "Resto Offline"),
+		});
+	}
+
+	// A change made with no connection that the server refused: listed on the server for review (sent
+	// on its own, kept on the device until the server has it).
+	log_refusal(job, e) {
+		this._logq = [
+			...(this._logq || []),
+			{
+				op: job.op,
+				order: (job.args || {}).order,
+				method: job.method,
+				label: job.label || "",
+				message: (e && e.message) || "",
+				made_at: job.at_dt || "",
+				device: device_mark(),
+				details: JSON.stringify(job.args || {}),
+			},
+		];
+		this.save_temps();
+		this.send_logq();
+	}
+
+	async send_logq() {
+		if (this._logq_busy || !(this._logq || []).length) return;
+		this._logq_busy = true;
+		try {
+			while ((this._logq || []).length) {
+				const row = this._logq[0];
+				try {
+					await call(OFFLINE_API + "log_refused", row, false, 15000);
+				} catch (e) {
+					if (e && e.network) break; // sent again with the next changes
+				}
+				this._logq = this._logq.slice(1);
+				this.save_temps();
+			}
+		} finally {
+			this._logq_busy = false;
+		}
+	}
+
+	// Once everything waiting was sent: how many temporary orders were saved, and whether some need a look.
+	after_sync_note() {
+		if (outbox().length || !this._saved_now) return;
+		const n = this._saved_now;
+		const look = this._review_now || 0;
+		this._saved_now = 0;
+		this._review_now = 0;
+		frappe.show_alert(
+			{
+				message: look
+					? __("{0} order(s) made with no connection were saved; {1} need a look in «After the Connection Was Lost».", [n, look], "Resto Offline")
+					: __("{0} order(s) made with no connection were saved.", [n], "Resto Offline"),
+				indicator: look ? "orange" : "green",
+			},
+			look ? 12 : 6
+		);
+	}
+
+	// Dishes taken off again from changes still waiting on this device (never one being sent, nor one
+	// printed for the kitchen). check: only whether that many can be.
+	unqueue(order, item_code, n, check) {
+		let left = n;
+		const list = outbox().map((j) => ({ ...j, args: { ...(j.args || {}) } }));
+		for (let i = list.length - 1; i >= 0 && left > 0; i--) {
+			const j = list[i];
+			if (j.method !== "add_items" || j.args.order !== order || j.kept || j.op === this._sending_op) continue;
+			const items = (Array.isArray(j.args.items) ? j.args.items : []).map((x) => ({ ...x }));
+			for (const it of items) {
+				if (it.item_code !== item_code || left <= 0) continue;
+				const take = Math.min(flt(it.qty), left);
+				it.qty = flt(it.qty) - take;
+				left -= take;
+			}
+			j.args.items = items.filter((x) => flt(x.qty) > 0);
+		}
+		if (check) return left <= 0;
+		if (left > 0) return false;
+		set_outbox(list.filter((j) => !(j.method === "add_items" && Array.isArray(j.args.items) && !j.args.items.length)));
+		return true;
+	}
+
+	// On a temporary order only the dishes, the kitchen ticket and the bill work; the rest waits for
+	// the server. Cancelling one never sent to the kitchen drops it from this device.
+	temp_action(act) {
+		const o = this.order;
+		if (act === "cancel") {
+			if (o.items.some((d) => d.kitchen_status !== "Not Sent")) {
+				return frappe.msgprint(__("Its dishes were printed for the kitchen: cancel it once the connection is back, when it is saved.", null, "Resto Offline"));
+			}
+			if (outbox().some((j) => j.op === this._sending_op && j.args && j.args.order === o.name)) {
+				return frappe.show_alert({ message: __("Being saved: try again in a moment"), indicator: "blue" });
+			}
+			return frappe.confirm(__("Drop temporary order {0} from this device?", [temp_label(o)], "Resto Offline"), () => {
+				set_outbox(outbox().filter((j) => !(j && j.args && j.args.order === o.name)));
+				delete this._temps[o.name];
+				this.save_temps();
+				this.close_order();
+			});
+		}
+		frappe.msgprint(__("This order was made with no connection. It is saved on the server once the connection is back; this waits until then.", null, "Resto Offline"));
+	}
+
+	// «مراجعة ما بعد الانقطاع»: what waits on this device, what the server saved with something to
+	// look at or refused (with Open, Send Again and Fixed), and the last saved.
+	async offline_review() {
+		let data = null;
+		try {
+			data = await call(OFFLINE_API + "review", {}, true, 15000);
+		} catch (e) {
+			data = null;
+		}
+		const temps = Object.values(this._temps);
+		const fmt = (dt) => (dt ? esc(frappe.datetime.str_to_user(dt)) : "");
+		const local = temps.length || (this._logq || []).length
+			? `<h5>${__("Still on this device", null, "Resto Offline")}</h5><ul>${temps.map((o) => `<li>${temp_label(o)} · ${esc(__(o.order_type, null, "Resto"))}${o.resto_table ? ` · ${__("Table {0}", [esc(o.resto_table)], "Resto")}` : ""} · ${fmt(o.opened_at)}</li>`).join("")}${(this._logq || []).length ? `<li>${__("{0} refusal(s) to report", [this._logq.length], "Resto Offline")}</li>` : ""}</ul>`
+			: "";
+		const row = (r, open) => {
+			const what = r.resto_order ? __("Order {0}", [esc(r.resto_order)], "Resto") : "";
+			const temp = r.temp_no ? ` · ${__("Temporary {0}", [esc(r.temp_no)], "Resto Offline")}` : "";
+			const btns = open
+				? [
+						r.resto_order ? `<button class="btn btn-xs btn-default" data-open="${esc(r.resto_order)}">${__("Open", null, "Resto")}</button>` : "",
+						r.retry ? `<button class="btn btn-xs btn-default" data-retry="${esc(r.name)}">${__("Send Again", null, "Resto Offline")}</button>` : "",
+						data.can_fix ? `<button class="btn btn-xs btn-primary" data-fixed="${esc(r.name)}">${__("Fixed", null, "Resto Offline")}</button>` : "",
+				  ].join(" ")
+				: "";
+			return `<li class="rf-offrow"><div><b>${esc(__(r.status, null, "Resto Offline"))}</b> · ${what}${temp} · ${fmt(r.made_at)}${r.user_name ? ` · ${esc(r.user_name)}` : ""}</div>${r.message ? `<div class="text-muted" style="white-space:pre-line">${esc(r.message)}</div>` : ""}<div>${btns}</div></li>`;
+		};
+		const server = data
+			? `<h5>${__("Needs a look", null, "Resto Offline")} · ${data.open.length}</h5>${data.open.length ? `<ul>${data.open.map((r) => row(r, true)).join("")}</ul>` : `<p class="text-muted">${__("Nothing to look at.", null, "Resto Offline")}</p>`}<details><summary>${__("Saved", null, "Resto Offline")} · ${data.done.length}</summary><ul>${data.done.map((r) => row(r, false)).join("")}</ul></details>`
+			: `<p class="text-muted">${__("No connection: what the server saved shows once it answers.", null, "Resto Offline")}</p>`;
+		const d = new frappe.ui.Dialog({ title: __("After the Connection Was Lost", null, "Resto Offline"), size: "large", fields: [{ fieldname: "html", fieldtype: "HTML" }] });
+		d.fields_dict.html.$wrapper.html(`<div class="rf-offrev">${local}${server}</div>`);
+		const $w = d.fields_dict.html.$wrapper;
+		$w.on("click", "[data-open]", (e) => {
+			d.hide();
+			this.load_order($(e.currentTarget).attr("data-open"));
+		});
+		$w.on("click", "[data-fixed]", async (e) => {
+			await call(OFFLINE_API + "mark_fixed", { name: $(e.currentTarget).attr("data-fixed") }, true);
+			d.hide();
+			this.offline_review();
+		});
+		$w.on("click", "[data-retry]", async (e) => {
+			await call(OFFLINE_API + "retry", { name: $(e.currentTarget).attr("data-retry") }, true);
+			frappe.show_alert({ message: __("Sent again"), indicator: "green" });
+			d.hide();
+			this.offline_review();
+		});
+		d.show();
+	}
+
 	// No connection (D-213): a bar on the screen says so and how many changes wait on this device.
 	set_offline(flag) {
 		const was = this.offline;
@@ -3428,6 +4014,22 @@ class RestoFloor {
 		}
 		if (!$bar.length) $bar = $(`<div class="rf-offline"></div>`).prependTo($(this.page.body).find(".rf-root"));
 		const n = outbox().length;
+		if (this.floor && this.floor.full_offline) {
+			// Full offline mode (D-360): what works here, what waits, and how old the menu is.
+			const temps = Object.keys(this._temps).length;
+			const age = this._snap_at ? dur(Math.round((Date.now() - this._snap_at) / 60000)) : "";
+			$bar.addClass("rf-offline-full").text(
+				[
+					__("No connection to the server: working on this device. New orders take a temporary number, kitchen tickets and bills print here, and everything is saved by itself once the server answers. Payments wait for it.", null, "Resto Offline"),
+					temps ? __("Temporary orders: {0}.", [temps], "Resto Offline") : "",
+					n ? __("Changes waiting: {0}.", [n], "Resto Offline") : "",
+					age ? __("Menu and prices as read {0} ago.", [age], "Resto Offline") : "",
+				]
+					.filter(Boolean)
+					.join(" ")
+			);
+			return;
+		}
 		$bar.text(
 			n
 				? __("Not connected: {0} change(s) are kept on this device and sent when the connection is back. Sending to the kitchen, bills and payments wait for it.", [n])
@@ -3867,7 +4469,8 @@ class RestoFloor {
 		const flag = { "Dine In": "dine_in", Takeaway: "takeaway", Delivery: "delivery" }[o.order_type];
 		const add = (this.floor.packaging_addable || []).filter((p) => flag && p[flag]);
 		const billed = (o.invoices || []).some((d) => !d.cancelled);
-		if (!add.length || billed) return "";
+		// Not on a temporary order (D-360): the extra packaging is set once it is saved.
+		if (!add.length || billed || o.temp) return "";
 		let extra = {};
 		try {
 			extra = JSON.parse(o.extra_packaging || "{}") || {};
@@ -3905,16 +4508,25 @@ class RestoFloor {
 		if (step > 0) return this.tap_item({ item_code: line.item_code, item_name: line.item_name, rate: line.rate });
 		const taps = this._taps || [];
 		const n = Math.round(-step);
-		if (taps.filter((c) => c === line.item_code).length < n) {
+		const in_taps = Math.min(n, taps.filter((c) => c === line.item_code).length);
+		// The rest from the changes waiting on this device (D-360): dishes added with no connection
+		// can be taken off again, unless they were printed for the kitchen.
+		const rest = n - in_taps;
+		if (rest && line.kitchen_status !== "Not Sent") {
+			return frappe.show_alert({ message: __("Printed for the kitchen: it is taken off once the connection is back", null, "Resto Offline"), indicator: "orange" });
+		}
+		if (rest && !this.unqueue(this.order.name, line.item_code, rest, true)) {
 			return frappe.show_alert({ message: __("Being saved: try again in a moment"), indicator: "blue" });
 		}
-		for (let k = 0; k < n; k++) taps.splice(taps.lastIndexOf(line.item_code), 1);
+		for (let k = 0; k < in_taps; k++) taps.splice(taps.lastIndexOf(line.item_code), 1);
+		if (rest) this.unqueue(this.order.name, line.item_code, rest);
 		this._gen++;
 		const o = this.order;
 		line.qty = flt(line.qty) - n;
 		line.amount = flt(line.amount) - n * flt(line.rate);
 		o.net_total = flt(o.net_total) - n * flt(line.rate);
 		if (line.qty <= 0) o.items = o.items.filter((d) => d !== line);
+		if (o.temp) this.save_temps();
 		this.render_lines();
 	}
 
@@ -4086,6 +4698,7 @@ class RestoFloor {
 		try {
 			// The kitchen ticket and the bill never wait for the connection (D-219).
 			if (act === "send" || act === "bill") return await this.send_or_bill(act, e);
+			if (this.order && this.order.temp) return this.temp_action(act);
 			if (!(await this.settled())) return;
 			return await this.do_action(act, e);
 		} finally {
@@ -4184,6 +4797,7 @@ class RestoFloor {
 		set_outbox(outbox().map((j) => (j && j.args && j.args.order === o.name ? { ...j, ok: 1, kept: 1, args: { ...j.args, kitchen_printed: 1 } } : j)));
 		const what = lines.map((d) => `${fmt_qty(d.qty)} × ${d.item_name}`).join("، ");
 		lines.forEach((d) => (d.kitchen_status = "Sent")); // as shown until the server answers
+		if (o.temp) o.send_rounds = cint(o.send_rounds) + 1; // the next ticket says «addition» (D-360)
 		this._gen++;
 		this.render_lines();
 		frappe.show_alert({ message: __("No connection: the kitchen ticket was printed here. Hand it to the kitchen; it is recorded when the connection is back."), indicator: "orange" }, 10);
@@ -4301,8 +4915,9 @@ class RestoFloor {
 
 	paper_head(o) {
 		const where = o.resto_table ? `${__("Table", null, "Resto")} ${esc(o.resto_table)}` : esc(__(o.order_type, null, "Resto"));
-		return `${o.order_no ? `<div class="big" style="text-align:center;font-size:22px">${__("Order {0}", [o.order_no], "Resto")}</div>` : ""}
-			<div class="m s"><span>${esc(o.name)}</span><span>${where}</span></div>
+		const big = o.order_no ? __("Order {0}", [o.order_no], "Resto") : o.temp ? temp_label(o) : "";
+		return `${big ? `<div class="big" style="text-align:center;font-size:22px">${big}</div>` : ""}
+			<div class="m s"><span>${o.temp ? "" : esc(o.name)}</span><span>${where}</span></div>
 			<div class="m s"><span>${esc(frappe.datetime.str_to_user(frappe.datetime.now_datetime()))}</span><span>${esc((this.floor && this.floor.user_name) || frappe.session.user)}</span></div>`;
 	}
 
@@ -4561,7 +5176,7 @@ class RestoFloor {
 		const r = this.floor.roles;
 		const o = this.order;
 		// Every order type (D-354): a takeaway or a delivery is handed over from the floor too.
-		return o && !o.staff_meal && (r.waiter || r.cashier || r.host || r.manager) && !!this.kitchen_state(o);
+		return o && !o.staff_meal && !o.temp && (r.waiter || r.cashier || r.host || r.manager) && !!this.kitchen_state(o);
 	}
 
 	render_kitchen_state() {
@@ -5769,6 +6384,9 @@ class RestoFloor {
 		@keyframes rf-spin { to { transform:rotate(360deg); } }
 		.rf-busy svg { animation:rf-spin 1s linear infinite; }
 		.rf-card-busy { position:relative; pointer-events:none; cursor:progress; }
+		.rf-temp { background:var(--rs-held-soft); color:var(--rs-held-ink); border:1px dashed var(--rs-held); }
+		.rf-offline.rf-offline-full { background:var(--rs-danger-soft); color:var(--rs-danger-ink); font-weight:700; }
+		.rf-offrev ul { padding-inline-start:18px; } .rf-offrow { margin-bottom:8px; } .rf-offrow .btn { margin-top:4px; }
 		.rf-card-busy > * { opacity:.45; }
 		.rf-card-busy::after { content:""; position:absolute; inset-inline-start:50%; top:50%; width:26px; height:26px; margin:-13px; border:3px solid var(--rs-line); border-top-color:var(--rs-saffron); border-radius:50%; animation:rf-spin .8s linear infinite; } .rf-btn.rf-busy:disabled { opacity:.85; cursor:progress; }
 		.rf-hint { font-size:13px; color:var(--rf-muted); }

@@ -72,7 +72,10 @@
   "notes",
   "print_sides",
   "cancel_reason",
-  "client_ops"
+  "client_ops",
+  "offline_no",
+  "resto_offline_id",
+  "resto_offline_conflict"
  ],
  "fields": [
   {
@@ -455,6 +458,31 @@
    "description": "The ids of the floor screen's last changes, so a change sent again after the connection dropped is applied once."
   },
   {
+   "fieldname": "offline_no",
+   "fieldtype": "Data",
+   "label": "Temporary No.",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Made on a device with no connection to the server: the number its papers carried until it was saved."
+  },
+  {
+   "fieldname": "resto_offline_id",
+   "fieldtype": "Data",
+   "label": "Offline ID",
+   "read_only": 1,
+   "no_copy": 1,
+   "unique": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "resto_offline_conflict",
+   "fieldtype": "Check",
+   "label": "Table Taken Meanwhile",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Saved from a device with no connection while another order had opened on its table: listed apart on the floor until merged or moved."
+  },
+  {
    "fieldname": "order_no",
    "fieldtype": "Int",
    "label": "Order No.",
@@ -538,7 +566,7 @@
  "is_submittable": 0,
  "istable": 0,
  "links": [],
- "modified": "2026-11-28 14:00:00.000000",
+ "modified": "2026-12-11 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Order",
