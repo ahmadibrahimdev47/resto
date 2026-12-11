@@ -131,6 +131,7 @@ def _plain(d):
 		or cint(d.hold)
 		or d.get("sides")
 		or d.get("sides_extras")
+		or d.get("combo")
 		or flt(d.billed_qty)
 	)
 

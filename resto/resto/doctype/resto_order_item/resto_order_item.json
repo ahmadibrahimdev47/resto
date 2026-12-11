@@ -33,6 +33,7 @@
   "set_offer",
   "set_offer_amount",
   "set_offer_units",
+  "combo",
   "ordered_at",
   "notes",
   "course",
@@ -260,6 +261,15 @@
    "hidden": 1
   },
   {
+   "fieldname": "combo",
+   "fieldtype": "Data",
+   "label": "Combo",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1,
+   "description": "The lines of one combo have the same id."
+  },
+  {
    "fieldname": "ordered_at",
    "fieldtype": "Datetime",
    "label": "Ordered At",
@@ -346,7 +356,7 @@
  "is_submittable": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-12-12 00:30:00.000000",
+ "modified": "2026-12-12 03:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Order Item",

@@ -19,7 +19,7 @@ from resto.resto.utils import get_settings
 
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 TYPE_FLAGS = {"Dine In": "dine_in", "Takeaway": "takeaway", "Delivery": "delivery"}
-CACHE_KEY = "resto_offers_2"
+CACHE_KEY = "resto_offers_3"
 
 
 def _seconds(value):
@@ -33,6 +33,29 @@ def _seconds(value):
 	return (parts[0] * 3600 + parts[1] * 60 + parts[2]) % 86400
 
 
+def _groups_under(group):
+	"""A menu group with the groups under it."""
+	lft, rgt = frappe.db.get_value("Item Group", group, ["lft", "rgt"]) or (None, None)
+	if lft is None:
+		return []
+	return frappe.get_all("Item Group", filters={"lft": (">=", lft), "rgt": ("<=", rgt)}, pluck="name")
+
+
+def _slots(offer):
+	"""A combo's choices (D-364): [{slot, qty, choices: [{item, groups, extra}]}], in their order."""
+	slots = {}
+	for r in frappe.get_all(
+		"Resto Combo Choice",
+		filters={"parent": offer, "parenttype": "Resto Offer"},
+		fields=["slot", "item_code", "item_group", "qty", "extra_price"],
+		order_by="idx asc",
+	):
+		slot = slots.setdefault(r.slot, {"slot": r.slot, "qty": max(cint(r.qty), 1), "choices": []})
+		groups = _groups_under(r.item_group) if r.item_group else []
+		slot["choices"].append({"item": r.item_code or None, "groups": groups, "extra": flt(r.extra_price)})
+	return list(slots.values())
+
+
 def _dishes(offer, table):
 	"""(items, menu groups with the groups under them) of one of the offer's tables."""
 	rows = frappe.get_all(
@@ -43,10 +66,7 @@ def _dishes(offer, table):
 	groups = set()
 	for r in rows:
 		if r.item_group:
-			lft, rgt = frappe.db.get_value("Item Group", r.item_group, ["lft", "rgt"]) or (None, None)
-			if lft is None:
-				continue
-			groups.update(frappe.get_all("Item Group", filters={"lft": (">=", lft), "rgt": ("<=", rgt)}, pluck="name"))
+			groups.update(_groups_under(r.item_group))
 	return sorted({r.item_code for r in rows if r.item_code}), sorted(groups)
 
 
@@ -58,7 +78,7 @@ def _load():
 		fields=[
 			"name", "discount_type", "discount_percentage", "offer_price", "valid_from", "valid_upto",
 			"from_time", "to_time", "dine_in", "takeaway", "delivery", "offer_type", "buy_qty", "get_qty",
-			"get_percent", "set_price", "max_sets", "on_discounted", *DAYS,
+			"get_percent", "set_price", "max_sets", "on_discounted", "combo_price", "image", *DAYS,
 		],
 	):
 		items, groups = _dishes(o.name, "items")
@@ -74,7 +94,9 @@ def _load():
 				"buy": cint(o.buy_qty),
 				"get": cint(o.get_qty),
 				"get_percent": flt(o.get_percent),
-				"set_price": flt(o.set_price),
+				"set_price": flt(o.combo_price) if kind == "combo" else flt(o.set_price),
+				"image": o.image if kind == "combo" else None,
+				"slots": _slots(o.name) if kind == "combo" else [],
 				"max_sets": cint(o.max_sets),
 				"on_discounted": cint(o.on_discounted),
 				"get_items": get_items,
@@ -115,7 +137,14 @@ def set_offers_on(settings=None):
 	"""The offers on a number of dishes together, while Resto Settings has them on."""
 	if not cint((settings or get_settings()).get("quantity_offers")):
 		return []
-	return [o for o in all_offers() if o["kind"] != "dish"]
+	return [o for o in all_offers() if o["kind"] not in ("dish", "combo")]
+
+
+def combos_on(settings=None):
+	"""The combos (D-364), while Resto Settings has them on."""
+	if not cint((settings or get_settings()).get("combos")):
+		return []
+	return [o for o in all_offers() if o["kind"] == "combo"]
 
 
 def same_sets(item_code, order_type, then, now):
@@ -240,4 +269,4 @@ def made_at(value):
 def menu_offers():
 	"""The offers for the floor screen's menu: its tags, and its bill printed with no connection."""
 	item_on, time_on = kinds_on()
-	return [o for o in dish_offers() if (time_on if is_timed(o) else item_on)] + set_offers_on()
+	return [o for o in dish_offers() if (time_on if is_timed(o) else item_on)] + set_offers_on() + combos_on()

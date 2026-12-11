@@ -17,7 +17,9 @@ class RestoOffer(Document):
 		by_dish = self.offer_type not in KINDS
 		if (self.offer_type == "Discount on a Quantity" or (by_dish and self.discount_type == "Percentage")) and not 0 < flt(self.discount_percentage) <= 100:
 			frappe.throw(_("Discount % must be more than 0 and at most 100"))
-		if not by_dish:
+		if self.offer_type == "Combo":
+			self.validate_combo()
+		elif not by_dish:
 			self.validate_quantity()
 		if by_dish and self.discount_type == "Offer Price" and flt(self.offer_price) < 0:
 			frappe.throw(_("The offer price cannot be below zero"))
@@ -47,6 +49,23 @@ class RestoOffer(Document):
 				frappe.throw(_("Discount % must be more than 0 and at most 100"))
 		if self.offer_type == "Any Quantity for a Price" and flt(self.set_price) <= 0:
 			frappe.throw(_("Enter the price of the dishes together"))
+
+	def validate_combo(self):
+		"""D-364: its price, and for each choice the dishes to pick from and how many."""
+		if flt(self.combo_price) <= 0:
+			frappe.throw(_("Enter the combo's price"))
+		self.set("items", [])
+		count = {}
+		for row in self.choices:
+			row.slot = (row.slot or "").strip()
+			if not row.slot or bool(row.item_code) == bool(row.item_group):
+				frappe.throw(_("Row {0}: write the choice's name, and a dish or a menu group").format(row.idx))
+			if flt(row.extra_price) < 0:
+				frappe.throw(_("Row {0}: the extra price cannot be below zero").format(row.idx))
+			# How many to pick belongs to the choice: the first of its rows says it.
+			row.qty = count.setdefault(row.slot, max(cint(row.qty), 1))
+		if sum(count.values()) < 2:
+			frappe.throw(_("A combo is two dishes or more"))
 
 	def validate_dishes(self, rows):
 		seen = set()

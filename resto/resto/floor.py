@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, nowdate
 
-from resto.resto import approval, billing, kitchen, offers, packaging, pricing, printing, shift, sides, sold_out
+from resto.resto import approval, billing, combos, kitchen, offers, packaging, pricing, printing, shift, sides, sold_out
 from resto.resto.doctype.resto_modifier_group.resto_modifier_group import groups_for_item
 from resto.resto.doctype.resto_order.resto_order import ACTIVE, default_service_percent, discount_limit
 from resto.resto.utils import (
@@ -800,6 +800,7 @@ def _plain_unsent_line(doc, it, offer=None, percent=0):
 			and not cint(d.hold)
 			and not d.sides
 			and not d.get("sides_extras")
+			and not d.get("combo")
 			and not flt(d.billed_qty)
 			# An item discount was given for its dishes, not for more (D-271); an offer's is the same for each.
 			and offers.same(d, offer, percent)
@@ -825,10 +826,13 @@ def add_items(order, items, view=0, op=None, kitchen_printed=0, made_at=None):
 		# A dish sold out today is not taken (D-326); one already cooked from a paper is recorded.
 		sold_out.check_items([it.get("item_code") for it in items])
 	at = offers.made_at(made_at)
-	for it in items:
+	parts = combos.lines_of(doc, items, at, cooked=cint(kitchen_printed))  # the dishes of a combo (D-364)
+	for i, it in enumerate(items):
 		qty = flt(it.get("qty") or 1)
-		offer, percent = offers.for_line(doc, it.get("item_code"), at)
-		same = _plain_unsent_line(doc, it, offer, percent)
+		part = parts.get(i)
+		# A combo's dish has its share of the combo's price, and no other offer.
+		offer, percent = (None, 0) if part else offers.for_line(doc, it.get("item_code"), at)
+		same = None if part else _plain_unsent_line(doc, it, offer, percent)
 		if same and offers.same_sets(same.item_code, doc.order_type, same.get("ordered_at"), at):
 			# The same dish tapped again: one line with more dishes, not a second line.
 			same.qty = flt(same.qty) + qty
@@ -845,6 +849,7 @@ def add_items(order, items, view=0, op=None, kitchen_printed=0, made_at=None):
 				"kitchen_status": "Not Sent",
 				"billed_qty": 0,
 				"ordered_at": at,
+				**(part or {}),
 			},
 		)
 		if offer:
@@ -871,10 +876,12 @@ def update_line(order, line, qty=None, notes=None, course=None, hold=None, view=
 	if step is not None:
 		qty = old_qty + flt(step)
 		if qty <= 0:
-			doc.remove(row)
+			_remove_row(doc, row)
 			_reopen_if_billed(doc)
 			_save(doc)
 			return _order_view(doc) if cint(view) else doc.name
+	if row.get("combo") and qty is not None and flt(qty) != old_qty:
+		frappe.throw(_("{0} is part of the combo {1}: add the combo again, or take it off").format(frappe.bold(row.item_name), frappe.bold(row.set_offer)))
 	if qty is not None:
 		row.qty = flt(qty)
 	if flt(row.qty) > old_qty and flt(row.get("line_discount_percentage")) and not (
@@ -996,6 +1003,13 @@ def set_print_sides(order, print_sides):
 	return _save(doc).name
 
 
+def _remove_row(doc, row):
+	if row.get("combo"):
+		combos.take_off(doc, row)  # the whole combo (D-364)
+	else:
+		doc.remove(row)
+
+
 @frappe.whitelist(methods=["POST"])
 def remove_line(order, line, view=0, op=None):
 	require_role(WAITER, CASHIER)
@@ -1005,7 +1019,7 @@ def remove_line(order, line, view=0, op=None):
 	row = _line(doc, line)
 	if row.kitchen_status != "Not Sent":
 		frappe.throw(_("{0} was sent to the kitchen; void it instead").format(frappe.bold(row.item_name)))
-	doc.remove(row)
+	_remove_row(doc, row)
 	_reopen_if_billed(doc)
 	_save(doc)
 	return _order_view(doc) if cint(view) else doc.name
@@ -1107,7 +1121,8 @@ def void_line(order, line, reason=None, cooked=0, approver=None, pin=None):
 	doc = _get_order(order)
 	row = _line(doc, line)
 	was_sent = row.kitchen_status not in ("Not Sent", "Void")
-	if was_sent:
+	# A combo's dish not sent yet too (D-364): the others stay at their share of the combo's price.
+	if was_sent or (row.get("combo") and row.kitchen_status != "Void"):
 		approval.approve(
 			"void", f"{doc.name}: {row.qty:g} × {row.item_name}", flt(row.amount), approver, pin, reason.strip()
 		)
@@ -1569,6 +1584,8 @@ def set_line_discount(order, line, percentage=0, amount=0, reason=None, approver
 		frappe.throw(_("This item is void"))
 	if flt(row.billed_qty) > 0:
 		frappe.throw(_("This item is already billed"))
+	if row.get("combo"):
+		frappe.throw(_("{0} is part of the combo {1}: give the discount on the order").format(frappe.bold(row.item_name), frappe.bold(row.set_offer)))
 	full = flt(row.qty) * (flt(row.rate) + flt(row.modifiers_amount))
 	if full <= 0:
 		frappe.throw(_("This item has no price to discount"))

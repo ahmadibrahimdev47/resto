@@ -18,7 +18,7 @@ from frappe.utils import cint, flt, now_datetime
 
 EPS = 1e-9
 # Resto Offer "Offer Type" -> how the sets are worked out.
-KINDS = {"Buy and Get": "get", "Any Quantity for a Price": "price", "Discount on a Quantity": "percent"}
+KINDS = {"Buy and Get": "get", "Any Quantity for a Price": "price", "Discount on a Quantity": "percent", "Combo": "combo"}
 
 
 def _cents(value):
@@ -28,6 +28,18 @@ def _cents(value):
 def _off(cents, percent):
 	"""A price in piasters less a %."""
 	return math.floor(cents * (100 - flt(percent)) / 100 + 0.5 + EPS)
+
+
+def share(prices, total, rest=None):
+	"""`total` shared among dishes by their prices, to the piaster (all in piasters). What rounding
+	leaves goes on the dish at `rest`, or the dearest. Never above their own prices."""
+	whole = sum(prices)
+	if whole <= total:
+		return list(prices)
+	rest = prices.index(max(prices)) if rest is None else rest
+	out = [(2 * p * total + whole) // (2 * whole) for p in prices]
+	out[rest] = total - (sum(out) - out[rest])
+	return out
 
 
 def _in(line, items, groups):
@@ -106,12 +118,7 @@ def _sets(units, offer):
 		total = sum(units[i]["cents"] for i in group)
 		if total <= price:
 			break  # the sets after it are cheaper still
-		# The set's price shared by what each dish costs, to the piaster: the last one takes the rest.
-		left = price
-		for i in group[:-1]:
-			out[i] = (2 * units[i]["cents"] * price + total) // (2 * total)
-			left -= out[i]
-		out[group[-1]] = left
+		out.update(zip(group, share([units[i]["cents"] for i in group], price, buy - 1), strict=True))
 	return out
 
 
@@ -164,7 +171,7 @@ def apply(order, price_of):
 
 	Once a part of the order is paid, its sets stay as they were billed; only dishes in none of them
 	are counted for new ones."""
-	from resto.resto import offers
+	from resto.resto import combos, offers
 
 	if cint(order.get("staff_meal")) or order.flags.resto_billing:
 		return
@@ -188,11 +195,14 @@ def apply(order, price_of):
 				"at": d.get("ordered_at"),
 			}
 			for pos, d in enumerate(order.items)
-			if d in live and d not in kept
+			if d in live and d not in kept and not d.get("combo")
 		]
 		found = work_out(lines, running, lambda o, at: offers.runs(o, at or now_datetime()))
 	for pos, d in enumerate(order.items):
 		if d in kept:
+			continue
+		if d.get("combo"):
+			combos.keep(order, d, price_of(d), bool(before and before.order_type != order.order_type))
 			continue
 		got = found.get(pos)
 		d.set_offer = got["offer"] if got else None

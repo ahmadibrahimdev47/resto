@@ -490,6 +490,29 @@ function set_offers(lines, offers, runs) {
 	}
 	return taken;
 }
+// A total shared among dishes by their prices, in piasters (share in set_offers.py): what rounding
+// leaves goes on the dish at `rest`, or the dearest; never above their own prices.
+function share_cents(prices, total, rest) {
+	const whole = prices.reduce((s, c) => s + c, 0);
+	if (whole <= total) return [...prices];
+	if (rest === undefined) rest = prices.indexOf(Math.max(...prices));
+	const out = prices.map((c) => Math.floor((2 * c * total + whole) / (2 * whole)));
+	out[rest] = total - (out.reduce((s, c) => s + c, 0) - out[rest]);
+	return out;
+}
+// A combo (D-364): the choice of a slot that a dish comes under, named itself or by its menu group.
+const combo_choice = (slot, i) =>
+	slot.choices.find((c) => c.item === i.item_code) || slot.choices.find((c) => (c.groups || []).includes(i.item_group));
+
+// A dish tapped for a choice of `most` dishes: added while there is room; for one dish it takes the
+// other's place; a full choice gives one of it back.
+function combo_pick(picks, item, most) {
+	if (picks.length < most) return [...picks, item];
+	if (most === 1) return [item];
+	const k = picks.lastIndexOf(item);
+	return k < 0 ? picks : picks.filter((p, i) => i !== k);
+}
+
 const in_set = (l, items, groups) => (items || []).includes(l.item) || (groups || []).includes(l.group);
 // The dishes the offer may count, one by one, the dearest first.
 function set_units(lines, offer, runs) {
@@ -523,12 +546,7 @@ function set_prices(units, offer) {
 			const group = bought.slice(n * buy, (n + 1) * buy);
 			const total = group.reduce((s, i) => s + units[i].cents, 0);
 			if (total <= price) break;
-			let left = price;
-			group.slice(0, -1).forEach((i) => {
-				out.set(i, Math.floor((2 * units[i].cents * price + total) / (2 * total)));
-				left -= out.get(i);
-			});
-			out.set(group[group.length - 1], left);
+			share_cents(group.map((i) => units[i].cents), price, buy - 1).forEach((c, k) => out.set(group[k], c));
 		}
 		return out;
 	}
@@ -595,7 +613,19 @@ const plain_line = (d) =>
 	!d.hold &&
 	!d.sides &&
 	!d.sides_extras &&
+	!d.combo &&
 	!flt(d.billed_qty);
+
+// أ إ آ ا, ة ه, ى ي and the short vowels match each other: a cashier types them either way.
+const norm = (v) =>
+	String(v || "")
+		.toLowerCase()
+		.replace(/[\u064B-\u0652\u0640]/g, "")
+		.replace(/[أإآ]/g, "ا")
+		.replace(/ة/g, "ه")
+		.replace(/ى/g, "ي");
+
+const COMBOS = "__combos"; // the menu's chip for them (D-364)
 
 class RestoFloor {
 	constructor(page, wrapper) {
@@ -4105,7 +4135,7 @@ class RestoFloor {
 			if (j.method !== "add_items" || j.args.order !== order || j.kept || j.op === this._sending_op) continue;
 			const items = (Array.isArray(j.args.items) ? j.args.items : []).map((x) => ({ ...x }));
 			for (const it of items) {
-				if (it.item_code !== item_code || left <= 0) continue;
+				if (it.item_code !== item_code || it.combo_id || left <= 0) continue;
 				const take = Math.min(flt(it.qty), left);
 				it.qty = flt(it.qty) - take;
 				left -= take;
@@ -4333,8 +4363,11 @@ class RestoFloor {
 		const $groups = this.$order.find(".rf-groups");
 		this._group = group === undefined ? this._group || null : group;
 		const groups = this.menu.groups;
+		const combos = this.combos_now();
+		if (this._group === COMBOS && !combos.length) this._group = null;
 		$groups.html(
 			[`<button class="rf-chip ${!this._group ? "on" : ""}" data-g="">${__("All")}</button>`]
+				.concat(combos.length ? [`<button class="rf-chip ${this._group === COMBOS ? "on" : ""}" data-g="${COMBOS}">${__("Combos", null, "Resto Offer")}</button>`] : [])
 				.concat(groups.map((g) => `<button class="rf-chip ${this._group === g ? "on" : ""}" data-g="${esc(g)}">${esc(__(g))}</button>`))
 				.join("")
 		);
@@ -4363,9 +4396,18 @@ class RestoFloor {
 		});
 		const txt = ($search.val() || "").trim().toLowerCase();
 		const items = this.menu_matches(txt);
+		// The combos first (D-364), on «All» and on their own chip, or found by name.
+		const shown = !this._group || this._group === COMBOS || txt ? combos.filter((c) => !txt || norm(c.name).includes(norm(txt))) : [];
 		const shade = (g) => `c${Math.max(groups.indexOf(g), 0) % 6}`;
 		this.$order.find(".rf-items").html(
-			items
+			shown
+				.map(
+					(c) => `<button class="rf-item rf-combo" data-combo="${esc(c.name)}">
+					${c.image ? `<img src="${esc(c.image)}" loading="lazy" alt="">` : `<span class="rf-ph c0">${esc(c.name.trim().charAt(0))}</span>`}
+					<span class="rf-iname">${esc(c.name)}</span>
+					<span class="rf-irate">${money(c.set_price)}</span><span class="rf-otag">${__("Combo", null, "Resto Offer")}</span></button>`
+				)
+				.join("") + items
 				.map(
 					(i) => `<button class="rf-item" data-item="${esc(i.item_code)}" data-rate="${esc(money(this.menu_rate(i)))}${i.has_modifiers ? " ✱" : ""}">
 					<span class="rf-bdg" style="display:none"></span>
@@ -4373,9 +4415,11 @@ class RestoFloor {
 					<span class="rf-iname">${esc(i.item_name)}</span>
 					<span class="rf-irate ${this.offer_now(i) ? "rf-was" : ""}">${money(this.menu_rate(i))}${i.has_modifiers ? " ✱" : ""}</span>${this.offer_tag(i)}</button>`
 				)
-				.join("") || `<p class="rf-empty">${__("No items. Check prices in the price list {0}.", [esc(this.menu.price_list)])}</p>`
+				.join("") || (shown.length ? "" : `<p class="rf-empty">${__("No items. Check prices in the price list {0}.", [esc(this.menu.price_list)])}</p>`)
 		);
 		this.$order.find(".rf-item").on("click", (e) => {
+			const combo = $(e.currentTarget).attr("data-combo");
+			if (combo) return this.combo_dialog(shown.find((c) => c.name === combo));
 			const item = this.menu.items.find((i) => i.item_code === $(e.currentTarget).attr("data-item"));
 			this.add_item(item);
 		});
@@ -4411,14 +4455,6 @@ class RestoFloor {
 	}
 
 	menu_matches(txt) {
-		// أ إ آ ا, ة ه, ى ي and the short vowels match each other: a cashier types them either way.
-		const norm = (v) =>
-			String(v || "")
-				.toLowerCase()
-				.replace(/[\u064B-\u0652\u0640]/g, "")
-				.replace(/[أإآ]/g, "ا")
-				.replace(/ة/g, "ه")
-				.replace(/ى/g, "ي");
 		const t = norm(txt);
 		return this.menu.items.filter(
 			(i) =>
@@ -4460,14 +4496,9 @@ class RestoFloor {
 		});
 	}
 
-	async add_item(item) {
-		if (this.sold_out_codes().has(item.item_code)) {
-			return frappe.show_alert({ message: __("{0} is sold out today", [esc(item.item_name)], "Resto Sold Out"), indicator: "orange" });
-		}
-		if (!item.has_modifiers) return this.tap_item(item);
-		if (!this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
-		const groups = await call("get_modifiers", { item_code: item.item_code });
-		const fields = [{ fieldname: "qty", fieldtype: "Float", label: __("Qty"), default: 1, reqd: 1 }];
+	// The options of a dish as a dialog's fields, a section for each group.
+	option_fields(groups) {
+		const fields = [];
 		groups.forEach((g, gi) => {
 			fields.push({
 				fieldtype: "Section Break",
@@ -4485,6 +4516,233 @@ class RestoFloor {
 				});
 			});
 		});
+		return fields;
+	}
+
+	options_picked(groups, v) {
+		const picked = [];
+		groups.forEach((g, gi) =>
+			g.options.forEach((opt, oi) => {
+				if (v[`m_${gi}_${oi}`]) picked.push({ group: g.name, option: opt.option_name, price: flt(opt.price) });
+			})
+		);
+		return picked;
+	}
+
+	// The combos on now for the open order (D-364); none on a staff meal.
+	combos_now() {
+		const o = this.order;
+		if (!o || o.staff_meal) return [];
+		return ((this.menu && this.menu.offers) || []).filter((x) => x.kind === "combo" && (x.types || []).includes(o.order_type) && offer_runs(x, new Date()));
+	}
+
+	// The dishes of each choice, on the menu with a price for this order.
+	combo_slots(combo) {
+		return combo.slots.map((s) => ({
+			...s,
+			items: this.menu.items.filter((i) => this.menu_rate(i) != null && combo_choice(s, i)),
+		}));
+	}
+
+	// A combo tapped: a dish for each choice (one already chosen when there is only one), then the
+	// options of those that have some, then all its dishes on the order together.
+	combo_dialog(combo) {
+		if (!combo) return;
+		if (this._printing) return this.printing_wait();
+		if (!this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
+		const order = this.order.name;
+		const out = this.sold_out_codes();
+		const slots = this.combo_slots(combo);
+		const picks = slots.map((s) => {
+			const free = s.items.filter((i) => !out.has(i.item_code));
+			return s.items.length === 1 && free.length ? Array(s.qty).fill(free[0]) : [];
+		});
+		const extra_of = (s, i) => flt(combo_choice(s, i).extra);
+		const d = new frappe.ui.Dialog({
+			title: esc(combo.name),
+			fields: [
+				{ fieldname: "slots", fieldtype: "HTML" },
+				{ fieldname: "count", fieldtype: "Int", label: __("How many of this combo?"), default: 1 },
+			],
+			primary_action_label: __("Add", null, "Resto"),
+			primary_action: async (v) => {
+				const missing = slots.find((s, k) => picks[k].length < s.qty);
+				if (missing) return frappe.show_alert({ message: __("Choose: {0}", [esc(missing.slot)], "Resto Offer"), indicator: "orange" });
+				d.hide();
+				const chosen = [];
+				for (let k = 0; k < slots.length; k++) {
+					for (const item of picks[k]) {
+						// Closed, or its options could not be read: nothing is added.
+						const options = item.has_modifiers ? await this.ask_options(item).catch(() => null) : {};
+						if (!options) return;
+						chosen.push({ item, slot: slots[k].slot, extra: extra_of(slots[k], item), ...options });
+					}
+				}
+				if (this.order && this.order.name === order) this.add_combo(combo, chosen, Math.max(cint(v.count), 1));
+			},
+		});
+		const draw = () => {
+			const extra = slots.reduce((t, s, k) => t + picks[k].reduce((n, i) => n + extra_of(s, i), 0), 0);
+			const $w = d.fields_dict.slots.$wrapper;
+			$w.html(
+				slots
+					.map(
+						(s, k) => `<div class="rf-cslot"><b>${esc(s.slot)}${s.qty > 1 ? ` <small>${picks[k].length} / ${s.qty}</small>` : ""}</b><div class="rf-cpicks">${
+							s.items
+								.map((i) => {
+									const n = picks[k].filter((p) => p === i).length;
+									const off = out.has(i.item_code);
+									return `<button class="rf-chip ${n ? "on" : ""}" data-s="${k}" data-i="${esc(i.item_code)}" ${off ? "disabled" : ""}>${esc(i.item_name)}${
+										n > 1 ? ` ×${n}` : ""
+									}${extra_of(s, i) ? ` <small>+${money(extra_of(s, i))}</small>` : ""}${off ? ` <small>${__("Sold Out Today")}</small>` : ""}</button>`;
+								})
+								.join("") || `<small class="rf-muted">${__("No dish of this choice is on the menu now", null, "Resto Offer")}</small>`
+						}</div></div>`
+					)
+					.join("") + `<div class="rf-trow"><b>${__("Combo Price")}</b><span class="rf-spacer"></span><b>${money(flt(combo.set_price) + extra)}</b></div>`
+			);
+			$w.find("[data-s]").on("click", (e) => {
+				const k = cint($(e.currentTarget).attr("data-s"));
+				const item = slots[k].items.find((i) => i.item_code === $(e.currentTarget).attr("data-i"));
+				picks[k] = combo_pick(picks[k], item, slots[k].qty);
+				draw();
+			});
+		};
+		d.show();
+		draw();
+	}
+
+	// The options of one dish of a combo: {modifiers, options_text, options_price, notes}, or null when closed.
+	async ask_options(item) {
+		const groups = await call("get_modifiers", { item_code: item.item_code });
+		return new Promise((resolve) => {
+			let picked = null;
+			const d = new frappe.ui.Dialog({
+				title: esc(item.item_name),
+				fields: [...this.option_fields(groups), { fieldtype: "Section Break" }, { fieldname: "notes", fieldtype: "Small Text", label: __("Kitchen Note") }],
+				primary_action_label: __("Next"),
+				primary_action: (v) => {
+					const options = this.options_picked(groups, v);
+					// Checked here too: the server would refuse the whole combo after it left the dialog.
+					const wrong = groups.find((g) => {
+						const n = options.filter((x) => x.group === g.name).length;
+						return n < cint(g.min_select) || (cint(g.max_select) && n > cint(g.max_select));
+					});
+					if (wrong) return frappe.show_alert({ message: __("Choose: {0}", [esc(wrong.name)], "Resto Offer"), indicator: "orange" });
+					picked = {
+						modifiers: options.map(({ group, option }) => ({ group, option })),
+						options_text: options.map((x) => x.option).join(", "),
+						options_price: options.reduce((s, x) => s + x.price, 0),
+						notes: v.notes || "",
+					};
+					d.hide();
+				},
+			});
+			d.onhide = () => resolve(picked);
+			d.show();
+		});
+	}
+
+	// The combo's dishes on the screen at once, each at its share of the price, and sent together;
+	// with no connection they wait on this device like any other dish.
+	add_combo(combo, chosen, count) {
+		const o = this.order;
+		const id = frappe.utils.get_random(16);
+		const total = in_cents(combo.set_price) + chosen.reduce((s, c) => s + in_cents(c.extra), 0);
+		const shares = share_cents(chosen.map((c) => in_cents(this.menu_rate(c.item))), total);
+		const rows = [];
+		chosen.forEach((c, k) => {
+			// The same dish twice with nothing of its own is one line.
+			const own = !!((c.modifiers || []).length || c.notes);
+			let row = own ? null : rows.find((r) => !r.own && r.item === c.item && r.slot === c.slot);
+			if (!row) rows.push((row = { item: c.item, slot: c.slot, own, modifiers: c.modifiers || [], notes: c.notes || "", text: c.options_text || "", price: flt(c.options_price), n: 0, net: 0 }));
+			row.n += 1;
+			row.net += shares[k];
+		});
+		this.flush_taps(false);
+		rows.forEach((r) => {
+			const rate = flt(this.menu_rate(r.item));
+			const qty = r.n * count;
+			const net = (r.net * count) / 100;
+			const amount = Math.round((net + qty * r.price) * 100) / 100;
+			o.items.push({
+				name: `__new_${frappe.utils.get_random(8)}`,
+				item_code: r.item.item_code,
+				item_name: r.item.item_name,
+				qty,
+				rate,
+				amount,
+				kitchen_status: "Not Sent",
+				modifiers: JSON.stringify(r.modifiers),
+				modifiers_text: r.text,
+				modifiers_amount: r.price,
+				notes: r.notes,
+				set_offer: combo.name,
+				set_offer_amount: Math.round((qty * rate - net) * 100) / 100,
+				combo: id,
+				ordered_at: frappe.datetime.now_datetime(),
+				_pending: 1,
+			});
+			o.net_total = Math.round((flt(o.net_total) + amount) * 100) / 100;
+		});
+		this._gen++;
+		this._show_code = rows[rows.length - 1].item.item_code;
+		frappe.utils.play_sound("click");
+		this.render_lines();
+		const items = rows.map((r) => ({
+			item_code: r.item.item_code,
+			qty: r.n * count,
+			modifiers: r.modifiers,
+			notes: r.notes,
+			combo: combo.name,
+			combo_id: id,
+			combo_qty: count,
+			slot: r.slot,
+		}));
+		return this.sync_call("add_items", { order: o.name, items }, `${fmt_qty(count)} × ${combo.name}`);
+	}
+
+	// A combo not sent to the kitchen goes as a whole; once a part was sent, the dish is voided.
+	remove_combo(line) {
+		const o = this.order;
+		const parts = () => o.items.filter((d) => d.combo === line.combo);
+		if (parts().some((d) => d.kitchen_status !== "Not Sent")) {
+			if (line._pending) return frappe.show_alert({ message: __("Printed for the kitchen: it is taken off once the connection is back", null, "Resto Offline"), indicator: "orange" });
+			return this.line_menu(line, true);
+		}
+		frappe.confirm(__("Remove the whole combo {0}?", [esc(line.set_offer)], "Resto Offer"), () => {
+			if (this._printing) return this.printing_wait();
+			if (!this.order || this.order.name !== o.name) return;
+			// The lines may have been saved meanwhile: as they are now.
+			const now = this.order.items.filter((d) => d.combo === line.combo);
+			if (!now.length || now.some((d) => d.kitchen_status !== "Not Sent")) return;
+			if (now[0]._pending) {
+				// Still waiting on this device: its change is dropped, unless it is on its way.
+				const list = outbox();
+				const mine = (j) => j.method === "add_items" && j.args && Array.isArray(j.args.items) && j.args.items.some((x) => x.combo_id === line.combo);
+				const job = list.find(mine);
+				if (!job || job.kept || job.op === this._sending_op) return frappe.show_alert({ message: __("Being saved: try again in a moment"), indicator: "blue" });
+				set_outbox(list.filter((j) => !mine(j)));
+			}
+			this._gen++;
+			now.forEach((d) => (this.order.net_total = Math.round((flt(this.order.net_total) - flt(d.amount)) * 100) / 100));
+			this.order.items = this.order.items.filter((d) => d.combo !== line.combo);
+			if (this.order.temp) this.save_temps();
+			this.render_lines();
+			if (now[0]._pending) return;
+			this.flush_taps(false);
+			this.sync_call("remove_line", { order: this.order.name, line: now[0].name }, `${__("a combo removed", null, "Resto Offer")}: ${line.set_offer}`);
+		});
+	}
+
+	async add_item(item) {
+		if (this.sold_out_codes().has(item.item_code)) {
+			return frappe.show_alert({ message: __("{0} is sold out today", [esc(item.item_name)], "Resto Sold Out"), indicator: "orange" });
+		}
+		if (!item.has_modifiers) return this.tap_item(item);
+		if (!this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
+		const groups = await call("get_modifiers", { item_code: item.item_code });
+		const fields = [{ fieldname: "qty", fieldtype: "Float", label: __("Qty"), default: 1, reqd: 1 }, ...this.option_fields(groups)];
 		fields.push(
 			{ fieldtype: "Section Break" },
 			{ fieldname: "notes", fieldtype: "Small Text", label: __("Kitchen Note") },
@@ -4496,12 +4754,7 @@ class RestoFloor {
 			fields,
 			primary_action_label: __("Add", null, "Resto"),
 			primary_action: async (v) => {
-				const modifiers = [];
-				groups.forEach((g, gi) =>
-					g.options.forEach((opt, oi) => {
-						if (v[`m_${gi}_${oi}`]) modifiers.push({ group: g.name, option: opt.option_name });
-					})
-				);
+				const modifiers = this.options_picked(groups, v).map(({ group, option }) => ({ group, option }));
 				if (d._busy) return;
 				d._busy = true;
 				try {
@@ -4545,7 +4798,8 @@ class RestoFloor {
 			const sent = d.kitchen_status !== "Not Sent";
 			const voided = d.kitchen_status === "Void";
 			// One dish's price before what a set offer takes off the line (D-363), shown apart.
-			const each = flt(d.qty) ? (flt(d.amount) + flt(d.set_offer_amount)) / flt(d.qty) : flt(d.rate);
+			// A combo's dish shows its share of the combo's price (D-364).
+			const each = flt(d.qty) ? (flt(d.amount) + (d.combo ? 0 : flt(d.set_offer_amount))) / flt(d.qty) : flt(d.rate);
 			const extra = [d.modifiers_text, d.sides_text, d.extras_text].filter(Boolean).map(esc);
 			const meta = [
 				d.course ? esc(__(d.course)) : "",
@@ -4559,7 +4813,7 @@ class RestoFloor {
 					? `<span class="rf-ok">${__("Discount {0}%", [flt(d.line_discount_percentage, 2)])}</span>`
 					: "",
 				d.set_offer && !voided
-					? `<span class="rf-ok rf-oline">${flt(d.set_offer_amount) ? __("Offer: {0}, −{1}", [esc(d.set_offer), money(d.set_offer_amount)], "Resto Offer") : __("In the offer: {0}", [esc(d.set_offer)], "Resto Offer")}</span>`
+					? `<span class="rf-ok rf-oline">${flt(d.set_offer_amount) && !d.combo ? __("Offer: {0}, −{1}", [esc(d.set_offer), money(d.set_offer_amount)], "Resto Offer") : d.combo ? __("Combo: {0}", [esc(d.set_offer)], "Resto Offer") : __("In the offer: {0}", [esc(d.set_offer)], "Resto Offer")}</span>`
 					: "",
 				d.notes ? `✎ ${esc(d.notes)}` : "",
 			].filter(Boolean);
@@ -4572,13 +4826,13 @@ class RestoFloor {
 			const tools = voided
 				? ""
 				: !sent
-				? `<div class="rf-stp"><button data-q="1" aria-label="${__("More")}">${ICON.plus}</button><span>${fmt_qty(d.qty)}</span>
-						<button data-q="-1" aria-label="${__("Less")}">${ICON.minus}</button></div>
+				? `${d.combo ? "" : `<div class="rf-stp"><button data-q="1" aria-label="${__("More")}">${ICON.plus}</button><span>${fmt_qty(d.qty)}</span>
+						<button data-q="-1" aria-label="${__("Less")}">${ICON.minus}</button></div>`}
 					<button class="rf-ib rf-del" data-q="trash" title="${__("Remove", null, "Resto")}" aria-label="${__("Remove", null, "Resto")}">${ICON.trash}</button>
 					<button class="rf-ib" data-lm="1" title="${__("More")}" aria-label="${__("More")}">${ICON.more}</button>`
 				: `${manager ? "" : `<span class="rf-hint rf-hide-sm">${__("Voiding needs a manager's approval")}</span>`}
 					<button class="rf-ib" data-lm="1" title="${__("More")}" aria-label="${__("More")}">${ICON.more}</button>`;
-			return `<div class="rf-ln ${!sent ? "fresh" : ""} ${voided ? "void" : ""} ${d._pending ? "pending" : ""}" data-line="${esc(d.name)}" data-item="${esc(d.item_code)}">
+			return `<div class="rf-ln ${!sent ? "fresh" : ""} ${voided ? "void" : ""} ${d._pending ? "pending" : ""} ${d.combo ? "rf-cmb" : ""}" data-line="${esc(d.name)}" data-item="${esc(d.item_code)}">
 				<div class="rf-ln1"><div class="rf-lnm"><b>${esc(d.item_name)}</b>
 					<small>${o.staff_meal ? fmt_qty(d.qty) : `${fmt_qty(d.qty)} × ${money(each)}`}${extra.length ? ` · ${extra.join(" · ")}` : ""}</small>
 					${meta.length ? `<small>${meta.join(" · ")}</small>` : ""}</div>
@@ -4597,6 +4851,7 @@ class RestoFloor {
 			const line = o.items.find((d) => d.name === $l.attr("data-line"));
 			if (!line) return;
 			const q = $(e.currentTarget).attr("data-q");
+			if (line.combo) return this.remove_combo(line);
 			if (q === "trash" && flt(line.qty) > 1 && !e.rf_ok) {
 				// Asked again on the line as it is then (the lines may have been drawn again meanwhile).
 				return frappe.confirm(__("Remove {0} × {1}?", [fmt_qty(line.qty), esc(line.item_name)]), () =>
@@ -4761,6 +5016,7 @@ class RestoFloor {
 	without_sets(o) {
 		if (flt(o.invoiced_total)) return;
 		o.items.forEach((d) => {
+			if (d.combo) return; // its price is the combo's (D-364)
 			const off = flt(d.set_offer_amount);
 			d.amount = flt(d.amount) + off;
 			if (d.kitchen_status !== "Void") o.net_total = flt(o.net_total) + off;
@@ -4784,7 +5040,7 @@ class RestoFloor {
 
 	sets_running(o) {
 		if (!o || o.staff_meal) return [];
-		return ((this.menu && this.menu.offers) || []).filter((x) => x.kind && x.kind !== "dish" && (x.types || []).includes(o.order_type));
+		return ((this.menu && this.menu.offers) || []).filter((x) => x.kind && !["dish", "combo"].includes(x.kind) && (x.types || []).includes(o.order_type));
 	}
 
 	set_lines(o) {
@@ -4799,7 +5055,7 @@ class RestoFloor {
 				price: off_price(d.rate, d.line_discount_percentage),
 				discounted: !!flt(d.line_discount_percentage),
 				at: d.ordered_at ? frappe.datetime.str_to_obj(d.ordered_at) : new Date(),
-				void: d.kitchen_status === "Void",
+				void: d.kitchen_status === "Void" || !!d.combo,
 			}))
 			.filter((l) => !l.void);
 	}
@@ -4888,8 +5144,8 @@ class RestoFloor {
 		if (this.order && this.order.name === name) await this.reload_lines(name);
 	}
 
-	line_menu(line) {
-		const sent = line.kitchen_status !== "Not Sent";
+	line_menu(line, voiding) {
+		const sent = voiding || line.kitchen_status !== "Not Sent";
 		if (line.kitchen_status === "Void") return;
 		const fields = [];
 		if (!sent) {
@@ -4912,7 +5168,7 @@ class RestoFloor {
 		// Its extra portions given free, or charged again (D-253): a cashier, within the limit or with a PIN.
 		const can_free = (this.floor.roles.cashier || this.floor.roles.manager) && !flt(line.billed_qty) && (line.can_free_extras || line.sides_free);
 		const can_discount =
-			(this.floor.roles.cashier || this.floor.roles.manager) && !flt(line.billed_qty) && !this.order.staff_meal && flt(line.rate) + flt(line.modifiers_amount) > 0;
+			(this.floor.roles.cashier || this.floor.roles.manager) && !flt(line.billed_qty) && !this.order.staff_meal && !line.combo && flt(line.rate) + flt(line.modifiers_amount) > 0;
 		const can_sides = !sent && this.order.sides_enabled && line.has_sides;
 		// A ready dish the waiter took to the table (D-277): its ticket is served from here.
 		const can_serve = line.kitchen_status === "Ready" && line.ticket && (this.floor.roles.waiter || this.floor.roles.cashier || this.floor.roles.manager);
@@ -6670,6 +6926,11 @@ class RestoFloor {
 		.rf-busy svg { animation:rf-spin 1s linear infinite; }
 		.rf-card-busy { position:relative; pointer-events:none; cursor:progress; }
 		.rf-otag { display:block; margin-top:2px; font-size:12px; font-weight:700; color:var(--rs-ready-ink); background:var(--rs-ready-soft); border-radius:var(--rs-radius-pill); padding:1px 8px; }
+		.rf-cslot { margin-bottom:12px; }
+		.rf-cpicks { display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; }
+		.rf-cpicks .rf-chip { min-height:44px; }
+		.rf-cpicks .rf-chip:disabled { opacity:.5; }
+		.rf-ln.rf-cmb { border-inline-start:3px solid var(--rs-ready-ink); }
 		.rf-hintset { font-size:13px; font-weight:700; color:var(--rs-ready-ink); background:var(--rs-ready-soft); border-radius:8px; padding:4px 10px; margin-bottom:6px; }
 		.rf-otag.timed { color:var(--rs-saffron-ink); background:var(--rs-saffron-soft); }
 		.rf-irate.rf-was { text-decoration:line-through; opacity:.6; }

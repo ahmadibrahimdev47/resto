@@ -1,0 +1,76 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-12 03:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "slot",
+  "item_code",
+  "item_group",
+  "qty",
+  "extra_price"
+ ],
+ "fields": [
+  {
+   "fieldname": "slot",
+   "fieldtype": "Data",
+   "label": "Choice",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2,
+   "description": "What the guest picks, as the cashier reads it: Sandwich, Side, Drink. Rows with the same name are the dishes to pick from."
+  },
+  {
+   "fieldname": "item_code",
+   "fieldtype": "Link",
+   "options": "Item",
+   "label": "Dish",
+   "in_list_view": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "item_group",
+   "fieldtype": "Link",
+   "options": "Item Group",
+   "label": "Menu Group",
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "qty",
+   "fieldtype": "Int",
+   "label": "How Many",
+   "default": "1",
+   "in_list_view": 1,
+   "columns": 1,
+   "description": "How many dishes are picked for this choice: 4 drinks of a family box."
+  },
+  {
+   "fieldname": "extra_price",
+   "fieldtype": "Currency",
+   "label": "Extra Price",
+   "in_list_view": 1,
+   "columns": 2,
+   "description": "Added to the combo's price when this dish is picked (a large drink, a dearer sandwich)."
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "is_submittable": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-12 03:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Resto",
+ "name": "Resto Combo Choice",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [],
+ "quick_entry": 0,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 0
+}

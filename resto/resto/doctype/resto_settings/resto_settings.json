@@ -112,6 +112,7 @@
   "column_break_offers",
   "time_offers",
   "quantity_offers",
+  "combos",
   "printing_section",
   "cashier_print_method",
   "cashier_printer",
@@ -829,6 +830,13 @@
    "description": "Buy and get (3 sandwiches and the fourth free), any number of dishes for one price, or a % off from a number of dishes up."
   },
   {
+   "default": "1",
+   "fieldname": "combos",
+   "fieldtype": "Check",
+   "label": "Combos",
+   "description": "Some dishes for one price, each from its own choices: a sandwich, a side and a drink. On the menu as a card of their own."
+  },
+  {
    "fieldname": "printing_section",
    "fieldtype": "Section Break",
    "label": "Printing",
@@ -925,7 +933,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 00:30:00.000000",
+ "modified": "2026-12-12 03:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

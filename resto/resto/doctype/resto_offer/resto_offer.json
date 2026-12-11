@@ -24,6 +24,12 @@
   "column_break_quantity",
   "max_sets",
   "on_discounted",
+  "combo_section",
+  "combo_price",
+  "column_break_combo",
+  "image",
+  "choices_section",
+  "choices",
   "applies_section",
   "items",
   "gifts_section",
@@ -72,12 +78,12 @@
    "fieldname": "offer_type",
    "fieldtype": "Select",
    "label": "Offer Type",
-   "options": "Dish Discount\nBuy and Get\nAny Quantity for a Price\nDiscount on a Quantity",
+   "options": "Dish Discount\nBuy and Get\nAny Quantity for a Price\nDiscount on a Quantity\nCombo",
    "default": "Dish Discount",
    "reqd": 1,
    "in_list_view": 1,
    "in_standard_filter": 1,
-   "description": "Dish Discount: each dish by itself. Buy and Get: buy 3, the fourth free or cheaper. Any Quantity for a Price: any 3 for 100. Discount on a Quantity: from 3 dishes up, a % off them."
+   "description": "Dish Discount: each dish by itself. Buy and Get: buy 3, the fourth free or cheaper. Any Quantity for a Price: any 3 for 100. Discount on a Quantity: from 3 dishes up, a % off them. Combo: a sandwich, a side and a drink for one price, each from its choices."
   },
   {
    "fieldname": "column_break_top",
@@ -113,7 +119,7 @@
    "fieldname": "quantity_section",
    "fieldtype": "Section Break",
    "label": "Quantity",
-   "depends_on": "eval:doc.offer_type && doc.offer_type!='Dish Discount'"
+   "depends_on": "eval:doc.offer_type && doc.offer_type!='Dish Discount' && !(doc.offer_type=='Combo')"
   },
   {
    "fieldname": "buy_qty",
@@ -163,18 +169,56 @@
    "description": "Dishes that already have a discount or a dish offer count too. Unticked, they are left out."
   },
   {
+   "fieldname": "combo_section",
+   "fieldtype": "Section Break",
+   "label": "Combo",
+   "depends_on": "eval:doc.offer_type=='Combo'"
+  },
+  {
+   "fieldname": "combo_price",
+   "fieldtype": "Currency",
+   "label": "Combo Price",
+   "mandatory_depends_on": "eval:doc.offer_type=='Combo'",
+   "description": "For all its dishes together. Priced options are paid on top. Each dish is billed at its share of it, by its price on the menu, so the sales of each dish stay right."
+  },
+  {
+   "fieldname": "column_break_combo",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "image",
+   "fieldtype": "Attach Image",
+   "label": "Image",
+   "description": "On the combo's card in the menu."
+  },
+  {
+   "fieldname": "choices_section",
+   "fieldtype": "Section Break",
+   "depends_on": "eval:doc.offer_type=='Combo'"
+  },
+  {
+   "fieldname": "choices",
+   "fieldtype": "Table",
+   "options": "Resto Combo Choice",
+   "label": "Choices",
+   "mandatory_depends_on": "eval:doc.offer_type=='Combo'",
+   "description": "One name for each thing the guest takes, with the dishes or menu groups to pick from. A choice with one dish only is always that dish."
+  },
+  {
    "fieldname": "applies_section",
    "fieldtype": "Section Break",
    "label": "Dishes",
-   "description": "Dishes the offer is for. In a quantity offer: the dishes the guest buys."
+   "description": "Dishes the offer is for. In a quantity offer: the dishes the guest buys.",
+   "depends_on": "eval:!(doc.offer_type=='Combo')"
   },
   {
    "fieldname": "items",
    "fieldtype": "Table",
    "label": "Dishes or Menu Groups",
    "options": "Resto Offer Item",
-   "reqd": 1,
-   "description": "A dish, or a menu group for every dish in it (and in the groups under it)."
+   "reqd": 0,
+   "description": "A dish, or a menu group for every dish in it (and in the groups under it).",
+   "mandatory_depends_on": "eval:!(doc.offer_type=='Combo')"
   },
   {
    "fieldname": "gifts_section",
@@ -298,7 +342,7 @@
  "is_submittable": 0,
  "istable": 0,
  "links": [],
- "modified": "2026-12-12 00:30:00.000000",
+ "modified": "2026-12-12 03:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Offer",
