@@ -144,6 +144,7 @@ def build_invoice(order, lines=None, customer=None):
 			if net is not None:
 				offer_units.setdefault(row.name, []).append([part, net])
 				si.items[-1].resto_discount_reason = si.items[-1].resto_offer = row.get("set_offer")
+				si.items[-1].resto_combo = row.get("combo")  # its dishes print under its name (D-374)
 				prices.append((flt(row.rate), flt((flt(row.rate) - net) / flt(row.rate) * 100, 6) if flt(row.rate) else 0, net))
 				food_total += part * net
 				continue
@@ -475,6 +476,8 @@ def bill_preview(order, lines=None, customer=None):
 				"rate": flt(d.rate),
 				"price_list_rate": flt(d.price_list_rate),
 				"discount_percentage": flt(d.discount_percentage),  # an item discount (D-271)
+				"offer": d.get("resto_offer") or "",
+				"combo": d.get("resto_combo") or "",
 				"amount": flt(d.qty) * flt(d.rate),
 			}
 			for d in si.items

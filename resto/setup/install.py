@@ -389,6 +389,16 @@ SALES_INVOICE_FIELDS = {
 			"read_only": 1,
 			"print_hide": 1,
 		},
+		# The dishes of one combo carry the same id (D-374): the receipt prints them as one line.
+		{
+			"fieldname": "resto_combo",
+			"fieldtype": "Data",
+			"label": "Combo",
+			"insert_after": "resto_offer",
+			"read_only": 1,
+			"hidden": 1,
+			"print_hide": 1,
+		},
 	],
 }
 

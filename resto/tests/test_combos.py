@@ -4,8 +4,10 @@ bench --site test.resto run-tests --module resto.tests.test_combos
 """
 
 import json
+import re
 
 import frappe
+from frappe import _
 from frappe.utils import add_to_date, flt, now_datetime
 
 from resto.resto import approval, floor
@@ -188,3 +190,42 @@ class TestCombos(test_offers.OfferCase):
 		):
 			with self.subTest(kw), self.assertRaises(frappe.ValidationError):
 				self.combo(**kw)
+
+	def receipt(self, si):
+		return frappe.get_print("Sales Invoice", si.name, "Resto Receipt", doc=si, no_letterhead=1)
+
+	def test_the_papers_print_it_as_one_line_by_its_name(self):
+		name = self.combo()
+		order = self.order(("DISH-FRIES", 1))
+		self.add(order, self.parts(name))
+		self.add(order, self.parts(name))  # a second one of it: a line of its own
+		# As «Print Bill» keeps it on the order.
+		frappe.db.set_value("Resto Order", order, "bill_details", json.dumps(floor.get_bill(order), default=str))
+		bill = frappe.get_print("Resto Order", order, "Resto Pre-Bill", no_letterhead=1)
+		si = self.settle(order)
+		self.assertEqual(len({d.resto_combo for d in si.items if d.resto_combo}), 2)
+		for paper in (bill, self.receipt(si)):
+			self.assertEqual(paper.count(name), 2)
+			self.assertEqual(len(re.findall(r"172[.,]0", paper)), 2)
+			self.assertNotIn(_("Discount"), paper)  # no share of each dish as an odd percent
+
+	def test_an_offers_name_and_one_minus_on_the_receipt(self):
+		offer = self.offer("Fries 20", ["DISH-FRIES"], discount_percentage=20)
+		order = self.order(("DISH-FRIES", 2))
+		floor.apply_discount(order, percentage=10)
+		si = self.settle(order)
+
+		def discount(doc):
+			html = self.receipt(doc)
+			self.assertIn(offer, html)
+			return re.search(rf'<td>{re.escape(_("Discount"))}</td><td class="r">(.*?)</td>', html, re.S).group(1)
+
+		self.assertEqual(discount(frappe.get_doc("Sales Invoice", si.name)).count("-"), 1)
+		# With no tax rows ERPNext turns the amount negative to print it.
+		bare = frappe.get_doc("Sales Invoice", si.name)
+		bare.taxes = []
+		self.assertEqual(discount(bare).count("-"), 1)
+		# A return gives the discount back: added to what is taken off.
+		back = frappe.get_doc("Sales Invoice", si.name)
+		back.is_return, back.discount_amount = 1, -flt(si.discount_amount)
+		self.assertEqual(discount(back).count("-"), 0)
