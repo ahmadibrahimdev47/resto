@@ -96,7 +96,7 @@ class TestPrices(IntegrationTestCase):
 		fee = frappe.db.get_single_value("Resto Settings", "delivery_fee_item")
 		frappe.db.delete("Item Price", {"item_code": fee})
 		order = self.order("Delivery")  # fries at 50 from its own list: 40 on the POS Profile's
-		floor.set_delivery(order, 30)
+		floor.set_delivery(order, delivery_fee=30)
 
 		def prices():
 			rows = frappe.get_all("Item Price", filters={"item_code": ("in", ("DISH-FRIES", "DRK-COLA", fee))}, fields=["name", "price_list_rate"])

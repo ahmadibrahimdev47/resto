@@ -10,6 +10,11 @@ KITCHEN = f"Kitchen - {ABBR}"
 PRICE_LIST = "Standard Selling"
 PROFILE = "Resto Test POS"
 CUSTOMER = "Walk In Guest"
+# {warehouse: [(item, starting qty, rate)]}
+STOCK = {
+	MAIN: [("RAW-BEEF", 50, 300), ("RAW-BUN", 200, 5), ("RAW-CHEESE", 20, 200), ("RAW-POTATO", 100, 20), ("DRK-COLA", 100, 10)],
+	KITCHEN: [("RAW-BEEF", 5, 300), ("RAW-BUN", 100, 5), ("RAW-CHEESE", 5, 200), ("RAW-POTATO", 30, 20), ("DRK-COLA", 50, 10)],
+}
 
 
 def guard():
@@ -42,6 +47,7 @@ def ensure_setup():
 	frappe.set_user("Administrator")
 	make_users()  # also on a site set up before a user was added
 	if frappe.db.exists("Resto Hall", "Main Hall"):
+		top_up()
 		frappe.db.commit()
 		return
 	make_masters()
@@ -120,6 +126,19 @@ def receive(warehouse, rows):
 	return se
 
 
+def top_up():
+	"""The starting stock, again where less than half of it is left: bills committed by earlier runs on
+	the same site use it up."""
+	for warehouse, rows in STOCK.items():
+		low = []
+		for code, start, rate in rows:
+			held = bin_qty(code, warehouse)
+			if held < start / 2:
+				low.append((code, start - held, rate))
+		if low:
+			receive(warehouse, low)
+
+
 def make_masters():
 	for g, parent in (
 		("Resto Menu", "All Item Groups"),
@@ -150,8 +169,7 @@ def make_masters():
 	item("EXTRA-CHEESE", stock=0, group="Resto Food")
 	item("DELIVERY-FEE", stock=0, group="All Item Groups")
 
-	receive(MAIN, [("RAW-BEEF", 50, 300), ("RAW-BUN", 200, 5), ("RAW-CHEESE", 20, 200), ("RAW-POTATO", 100, 20), ("DRK-COLA", 100, 10)])
-	receive(KITCHEN, [("RAW-BEEF", 5, 300), ("RAW-BUN", 100, 5), ("RAW-CHEESE", 5, 200), ("RAW-POTATO", 30, 20), ("DRK-COLA", 50, 10)])
+	top_up()
 
 	for code, rate in (("DISH-BURGER", 150), ("DISH-FRIES", 40), ("DRK-COLA", 25), ("EXTRA-CHEESE", 15), ("DELIVERY-FEE", 20)):
 		price(code, rate)

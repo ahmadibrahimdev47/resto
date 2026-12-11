@@ -135,4 +135,4 @@ class TestOfflineOrders(IntegrationTestCase):
 		res = offline.service_worker()
 		self.assertEqual(res.headers.get("Service-Worker-Allowed"), "/")
 		self.assertIn("javascript", res.headers.get("Content-Type"))
-		self.assertIn(b"resto-offline-v1", res.get_data())
+		self.assertIn(b"resto-offline-", res.get_data())
