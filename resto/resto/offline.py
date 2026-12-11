@@ -54,6 +54,44 @@ def _existing(offline_id, lock=False):
 	return log.resto_order if log and log.kind == "Order" else None
 
 
+KEY = "Resto Order Key"
+KEY_DAYS = 30
+
+
+def claim(offline_id):
+	"""The order already made for this id of a device, or None: the caller makes it, then claimed().
+
+	A server too slow to answer may still be making the order when the device, taking it for away, asks
+	again as a temporary one (D-370). The row's name is the id, so the second request waits here for
+	the first one to end. Called before anything is written."""
+	made = frappe.db.get_value(KEY, offline_id, "resto_order")
+	if made:
+		return made
+	told = len(frappe.message_log)
+	key = frappe.get_doc({"doctype": KEY, "offline_ref": offline_id})
+	key.flags.ignore_permissions = True
+	try:
+		key.insert()
+	except frappe.DuplicateEntryError:
+		frappe.local.message_log = frappe.message_log[:told]
+		# The other request ended after this one began: its order is seen only from a new start.
+		frappe.db.rollback()
+		made = frappe.db.get_value(KEY, offline_id, "resto_order")
+		if not made:
+			raise
+		return made
+	return None
+
+
+def claimed(offline_id, order):
+	frappe.db.set_value(KEY, offline_id, "resto_order", order, update_modified=False)
+
+
+def clear_old_keys():
+	"""Each day: a device sends its orders long before a month has passed."""
+	frappe.db.delete(KEY, {"creation": ("<", add_days(now_datetime(), -KEY_DAYS))})
+
+
 def _answer(name, view):
 	from resto.resto.floor import _order_view
 
@@ -105,6 +143,15 @@ def sync_offline_order(
 
 	opened = _made_at(made_at)
 	notes = []
+	made = claim(offline_id)
+	if made:
+		done = _existing(offline_id)
+		if done:
+			return _answer(done, view)
+		# Made by the request the device gave up on (floor.create_order): it is this order, unless
+		# somebody cancelled it meanwhile, empty as it was.
+		if frappe.db.get_value("Resto Order", made, "status") not in ACTIVE:
+			made = None
 	# The log row first: its name is the device's id, so a second request for the same order waits
 	# here for the first one and then finds its order.
 	log = frappe.get_doc(
@@ -118,6 +165,7 @@ def sync_offline_order(
 			"device": (device or "")[:40],
 			"made_at": opened,
 			"synced_at": now_datetime(),
+			"resto_order": made,
 		}
 	)
 	log.flags.ignore_permissions = True
@@ -128,6 +176,9 @@ def sync_offline_order(
 		if done:
 			return _answer(done, view)
 		raise
+	if made:
+		frappe.db.set_value("Resto Order", made, {"offline_no": temp_no, "resto_offline_id": offline_id}, update_modified=False)
+		return _answer(made, view)
 
 	allowed, reason = shift.ordering_allowed()
 	if not allowed:
@@ -190,6 +241,7 @@ def sync_offline_order(
 		{"offline_no": temp_no, "resto_offline_id": offline_id, "resto_offline_conflict": int(bool(conflict))},
 		update_modified=False,
 	)
+	claimed(offline_id, doc.name)
 	if table and not conflict:
 		_free_paid_tables(table, _("Table freed: new guests seated"))
 	log.db_set(

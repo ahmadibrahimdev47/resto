@@ -48,6 +48,7 @@ ACTIONS = {
 	"delivery_fee": "Delivery fee changed",
 	"open_price": "Open price typed",
 	"coupon": "Coupon put on an order",
+	"loyalty": "Loyalty points used on a bill",
 }
 
 

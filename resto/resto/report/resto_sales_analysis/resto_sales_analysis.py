@@ -2,6 +2,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_months, cint, flt, get_last_day, getdate
 
+from resto.resto.loyalty import LABEL
 from resto.resto.report_utils import NOT_PACKAGING, invoice_condition, prepare_filters, service_account
 from resto.resto.utils import get_settings
 
@@ -190,6 +191,13 @@ def by_payment(filters):
 		t = totals.setdefault(r.mode_of_payment, {"group": r.mode_of_payment, "bills": set(), "net_sales": 0})
 		t["bills"].add(r.name)
 		t["net_sales"] += amount
+	count, used = frappe.db.sql(
+		f"""select count(*), sum(si.loyalty_amount) from `tabSales Invoice` si
+		where {invoice_condition()} and si.redeem_loyalty_points = 1 and si.loyalty_amount != 0""",
+		filters,
+	)[0]
+	if count:
+		totals[LABEL] = {"group": _(LABEL), "bills": range(count), "net_sales": flt(used)}
 	data = []
 	total = sum(t["net_sales"] for t in totals.values())
 	for t in sorted(totals.values(), key=lambda x: -x["net_sales"]):

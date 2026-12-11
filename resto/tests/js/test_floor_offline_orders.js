@@ -124,3 +124,18 @@ test("a change made with no connection that the server refuses later is listed f
 	assert.equal(logged.args.method, "update_line");
 	assert.equal(logged.args.label, "+1 × Soup");
 });
+
+test("a new order the server was too slow to answer goes on under the same id, so it is made once", async () => {
+	const t = setup((method) => (method === "sync_offline_order" ? { message: { synced: "ORD-5", order_no: 5, review: 0 } } : 0));
+	const f = t.floor;
+	f.open_temp = () => {};
+	f.ask_guests({ name: "T1" });
+	await t.seen.dialogs[0].opts.primary_action({ guests: 2 });
+	await settle(t);
+	t.done();
+	const asked = t.seen.calls.find((c) => c.method === "create_order").args;
+	const sent = t.seen.calls.find((c) => c.method === "sync_offline_order").args;
+	assert.ok(asked.offline_id);
+	assert.equal(sent.offline_id, asked.offline_id);
+	assert.equal(sent.table, "T1");
+});

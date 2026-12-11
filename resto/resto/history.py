@@ -4,6 +4,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, get_datetime, getdate, now_datetime, nowdate
 
+from resto.resto.loyalty import LABEL
 from resto.resto.utils import CASHIER, MANAGER, require_role
 
 PAGE = 20
@@ -200,7 +201,8 @@ def invoice(name):
 		"total": doc.total,
 		"discount_amount": doc.discount_amount,
 		"grand_total": total,
-		"payments": [{"mode_of_payment": p.mode_of_payment, "amount": p.amount} for p in doc.payments if flt(p.amount)],
+		"payments": [{"mode_of_payment": p.mode_of_payment, "amount": p.amount} for p in doc.payments if flt(p.amount)]
+		+ ([{"mode_of_payment": LABEL, "amount": doc.loyalty_amount}] if cint(doc.redeem_loyalty_points) and flt(doc.loyalty_amount) else []),
 		"change_amount": doc.change_amount,
 		"outstanding_amount": doc.outstanding_amount,
 		"printed": cint(doc.get("resto_receipt_printed")),

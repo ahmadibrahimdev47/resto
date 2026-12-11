@@ -13,6 +13,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, cint, flt, formatdate, getdate
 
+from resto.resto.loyalty import LABEL
 from resto.resto.report_utils import NOT_PACKAGING, invoice_condition, prepare_filters
 
 MAX_DAYS = 62
@@ -82,10 +83,18 @@ def orders_column(width=90):
 
 
 def paid_by_mode(invoices):
-	"""What each bill was paid with, by mode of payment, the change given back taken off its cash.
+	"""What each bill was paid with, by mode of payment, the change given back taken off its cash, and
+	the loyalty points used on it (D-371) as a mode of their own.
 	invoices: rows with name and change_amount. Returns {invoice: {mode: amount}}."""
-	payments = {}
+	payments, points = {}, {}
 	if invoices:
+		points = dict(
+			frappe.db.sql(
+				"""select name, loyalty_amount from `tabSales Invoice`
+				where name in %s and redeem_loyalty_points = 1 and loyalty_amount != 0""",
+				[tuple(r.name for r in invoices)],
+			)
+		)
 		for p in frappe.db.sql(
 			"""select parent, mode_of_payment, type, base_amount from `tabSales Invoice Payment`
 			where parent in %s and base_amount != 0 order by parent, idx""",
@@ -102,6 +111,8 @@ def paid_by_mode(invoices):
 				amount -= change
 				change = 0
 			paid[p.mode_of_payment] = flt(paid.get(p.mode_of_payment)) + amount
+		if r.name in points:
+			paid[LABEL] = flt(points[r.name])
 		out[r.name] = paid
 	return out
 

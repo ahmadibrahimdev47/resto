@@ -36,6 +36,11 @@ class RestoSettings(Document):
 				frappe.throw(_("The delivery area {0} is listed twice").format(frappe.bold(row.zone)))
 			seen.add(row.zone)
 
+		if cint(self.get("loyalty_points")) and self.get("loyalty_program"):
+			company = frappe.db.get_value("Loyalty Program", self.loyalty_program, "company")
+			if company != self.company:
+				frappe.throw(_("The Loyalty Program {0} is not of company {1}").format(self.loyalty_program, self.company))
+
 		if self.waste_account:
 			company, is_group = frappe.db.get_value(
 				"Account", self.waste_account, ["company", "is_group"]

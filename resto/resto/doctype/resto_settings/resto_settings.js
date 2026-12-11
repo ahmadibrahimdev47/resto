@@ -13,6 +13,7 @@ frappe.ui.form.on("Resto Settings", {
 			filters: { company: frm.doc.company, is_group: 0, root_type: "Asset", account_type: "Cash" },
 		}));
 		frm.set_query("drawer_cash_in_accounts", by_company);
+		frm.set_query("loyalty_program", () => ({ filters: { company: frm.doc.company } }));
 		frm.set_query("salary_account", () => ({ filters: { company: frm.doc.company, is_group: 0, root_type: "Expense" } }));
 	},
 
@@ -25,6 +26,8 @@ frappe.ui.form.on("Resto Settings", {
 				callback: (r) => show_setup_check(r.message),
 			})
 		);
+
+		if (!frm.doc.loyalty_program) frm.add_custom_button(__("Set Up Loyalty Points"), () => set_up_loyalty(frm));
 
 		frm.add_custom_button(__("Import Existing BOMs and Bundles"), () => {
 			frappe.confirm(
@@ -69,6 +72,57 @@ function show_backup_status(frm) {
 			<tr><th>${__("Last Off-site Copy")}</th><td>${esc(s.last_offsite || __("None"))}</td></tr>
 			<tr><th>${__("Status")}</th><td>${state}</td></tr></table>`);
 	}).catch(() => $box.empty());
+}
+
+// Three answers make the Loyalty Program and turn the points on (D-371).
+function set_up_loyalty(frm) {
+	if (frm.is_dirty()) return frappe.msgprint(__("Save the settings first"));
+	const d = new frappe.ui.Dialog({
+		title: __("Set Up Loyalty Points"),
+		fields: [
+			{ fieldname: "spend_per_point", fieldtype: "Currency", label: __("Amount That Earns One Point"), reqd: 1, default: 10 },
+			{ fieldname: "point_value", fieldtype: "Currency", label: __("What a Point Is Worth"), reqd: 1, default: 0.5 },
+			{ fieldname: "example", fieldtype: "HTML" },
+			{ fieldname: "expiry_days", fieldtype: "Int", label: __("Points Expire After (Days)"), default: 0, description: __("0: they never expire.") },
+			{
+				fieldname: "expense_account",
+				fieldtype: "Link",
+				options: "Account",
+				label: __("Expense Account"),
+				reqd: 1,
+				description: __("What guests pay with points is posted here: the cost of the loyalty program."),
+				get_query: () => ({ filters: { company: frm.doc.company, is_group: 0, root_type: "Expense" } }),
+			},
+			{ fieldname: "name", fieldtype: "Data", label: __("Program Name"), default: __("Loyalty Points") },
+		],
+		primary_action_label: __("Create and Turn On"),
+		primary_action: (v) =>
+			frappe.call({
+				method: "resto.resto.loyalty.create_program",
+				args: v,
+				freeze: true,
+				callback: (r) => {
+					if (!r.message) return;
+					d.hide();
+					frm.reload_doc();
+					frappe.show_alert({ message: __("Loyalty points are on"), indicator: "green" });
+				},
+			}),
+	});
+	const example = () => {
+		const spend = flt(d.get_value("spend_per_point"));
+		const value = flt(d.get_value("point_value"));
+		const points = spend > 0 ? Math.floor(1000 / spend + 1e-9) : 0;
+		d.fields_dict.example.$wrapper.html(
+			spend > 0 && value > 0
+				? `<p class="text-muted">${__("Example: a bill of {0} earns {1} points, worth {2} on a later bill: {3}% back.", [format_currency(1000), points, format_currency(points * value), flt((value / spend) * 100, 2)])}</p>`
+				: ""
+		);
+	};
+	d.fields_dict.spend_per_point.df.onchange = example;
+	d.fields_dict.point_value.df.onchange = example;
+	d.show();
+	example();
 }
 
 function show_setup_check(rows) {

@@ -116,7 +116,7 @@ def compute(shift):
 		fields=[
 			"name", "resto_order", "posting_date", "customer", "is_return", "grand_total", "rounded_total",
 			"disable_rounded_total", "paid_amount", "change_amount", "write_off_amount", "account_for_change_amount",
-			"total_qty",
+			"total_qty", "redeem_loyalty_points", "loyalty_points", "loyalty_amount",
 		],
 		order_by="creation",
 	)
@@ -265,7 +265,9 @@ def compute(shift):
 	inv_rows = []
 	for i in invoices:
 		payable = _payable(i)
-		paid = flt(i.paid_amount) - flt(i.change_amount)
+		# The money itself: ERPNext counts the loyalty points used (D-371) in an invoice's paid amount.
+		points = flt(i.loyalty_amount) if cint(i.redeem_loyalty_points) else 0
+		paid = sum(flt(p.amount) for p in by_invoice.get(i.name) or []) - flt(i.change_amount)
 		inv_rows.append(
 			{
 				"sales_invoice": i.name,
@@ -275,7 +277,7 @@ def compute(shift):
 				"grand_total": payable,
 				"paid_amount": flt(paid, ACCOUNTS_PRECISION),
 				# What the bill left owed when it was settled (D-202), rounding as the bill.
-				"on_account": flt(max(payable - paid - flt(i.write_off_amount), 0) if not i.is_return else 0, ACCOUNTS_PRECISION),
+				"on_account": flt(max(payable - paid - points - flt(i.write_off_amount), 0) if not i.is_return else 0, ACCOUNTS_PRECISION),
 			}
 		)
 
@@ -309,6 +311,7 @@ def compute(shift):
 	from resto.resto import staff_meal
 
 	meals = staff_meal.of_shift(shift.name)
+	redeemed = [i for i in invoices if cint(i.redeem_loyalty_points) and flt(i.loyalty_amount)]
 	return {
 		"rows": rows,
 		"invoices": inv_rows,
@@ -388,6 +391,9 @@ def compute(shift):
 			# Delivery fees other than the area's on the shift's bills (D-365): what they came to less.
 			"delivery_fees_count": len(fees),
 			"delivery_fees_off": flt(sum(flt(f.usual_delivery_fee) - flt(f.delivery_fee) for f in fees), ACCOUNTS_PRECISION),
+			# Paid with loyalty points (D-371): neither collected nor owed.
+			"points_count": sum(cint(i.loyalty_points) for i in redeemed),
+			"points_total": flt(sum(flt(i.loyalty_amount) for i in redeemed), ACCOUNTS_PRECISION),
 			"staff_meals_count": len(meals),
 			"staff_meals_cost": flt(sum(flt(m.staff_cost) for m in meals), ACCOUNTS_PRECISION),
 		},
@@ -817,7 +823,7 @@ def _over_short_entry(shift, rows):
 def shift_print_data(name):
 	"""For the shift print format (a Jinja method): the items sold and the debts collected."""
 	if not frappe.has_permission("Resto Shift", "read", name):
-		return {"items": [], "debts": [], "staff_meals": {"count": 0, "cost": 0}, "delivery_fees": {"count": 0, "off": 0}}
+		return {"items": [], "debts": [], "staff_meals": {"count": 0, "cost": 0}, "delivery_fees": {"count": 0, "off": 0}, "points": {"count": 0, "amount": 0}}
 	items = frappe.db.sql(
 		"""select sii.item_code, sii.item_name, sum(sii.stock_qty) as qty, sum(sii.base_net_amount) as amount
 		from `tabSales Invoice Item` sii join `tabSales Invoice` si on si.name = sii.parent
@@ -840,7 +846,13 @@ def shift_print_data(name):
 	)
 	fees = delivery.changed_fees(set(orders))
 	off = flt(sum(flt(f.usual_delivery_fee) - flt(f.delivery_fee) for f in fees), ACCOUNTS_PRECISION)
-	return {"delivery_fees": {"count": len(fees), "off": off}, "items": items, "debts": debts, "staff_meals": {"count": len(meals), "cost": flt(sum(flt(m.staff_cost) for m in meals), ACCOUNTS_PRECISION)}}
+	points = frappe.get_all(
+		"Sales Invoice",
+		filters={"resto_shift": name, "docstatus": 1, "redeem_loyalty_points": 1},
+		fields=["loyalty_points", "loyalty_amount"],
+	)
+	used = {"count": sum(cint(p.loyalty_points) for p in points), "amount": flt(sum(flt(p.loyalty_amount) for p in points), ACCOUNTS_PRECISION)}
+	return {"points": used, "delivery_fees": {"count": len(fees), "off": off}, "items": items, "debts": debts, "staff_meals": {"count": len(meals), "cost": flt(sum(flt(m.staff_cost) for m in meals), ACCOUNTS_PRECISION)}}
 
 
 # --------------------------------------------------------------------------- drawer expenses

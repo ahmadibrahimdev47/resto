@@ -11,7 +11,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import offline, packaging, pricing, set_offers, sides, sources
+from resto.resto import loyalty, offline, packaging, pricing, set_offers, sides, sources
 from resto.resto.doctype.resto_order.resto_order import discounted
 from resto.resto.utils import CASHIER, get_settings, has_role, publish, require_role
 
@@ -490,6 +490,7 @@ def bill_preview(order, lines=None, customer=None):
 		"grand_total": flt(si.grand_total),
 		"rounding_adjustment": flt(si.rounding_adjustment),
 		"payable": payable,
+		"loyalty": loyalty.offer(si, registered, payable),  # D-371
 		"per_guest": flt(payable / guests, 2),
 		"guests": guests,
 		# Shown before the payment is taken; the bill itself is refused at settlement (D-224).
@@ -549,14 +550,15 @@ def _by_mode(payments):
 	return out
 
 
-def settle(order, payments, lines=None, expected=None, request_id=None, on_account=0, approver=None, pin=None, customer=None):
+def settle(order, payments, lines=None, expected=None, request_id=None, on_account=0, approver=None, pin=None, customer=None, points=0):
 	"""Create and submit the POS Sales Invoice, then mark the billed lines.
 
 	expected: the amount the cashier saw; if the bill changed meanwhile (another device voided an
 	item or gave a discount) nothing is billed. request_id: a retry of the same click returns the
 	invoice already made instead of billing twice. on_account: what is not paid stays owed by the
 	bill's customer (D-202); without it the payments must cover the bill. customer: the bill's
-	customer as the payment card showed it (bill_customer, D-322).
+	customer as the payment card showed it (bill_customer, D-322). points: the customer's loyalty points
+	used on the bill (D-371); the payments cover what is left.
 	"""
 	require_role(CASHIER)
 	settings = get_settings()
@@ -604,9 +606,10 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 				frappe.format(payable, "Currency")
 			)
 		)
+	loyalty.put(si, order, registered_customer(order, si.customer), points, approver, pin)
 	if cint(on_account):
 		# After the bill is known to be the one shown: the amount left owed is the one approved.
-		check_on_account(order, approver, pin, max(payable - _sent_total(payments), 0), si.customer)
+		check_on_account(order, approver, pin, max(payable - flt(si.loyalty_amount) - _sent_total(payments), 0), si.customer)
 	allowed = sources.bill_modes([p.mode_of_payment for p in si.payments])
 	refused = [m for m, amount in _by_mode(payments).items() if amount and m not in allowed]
 	if refused:
@@ -633,6 +636,7 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 				)
 			)
 		si.submit()
+	loyalty.enroll(si)
 
 	billed = si.flags.resto_lines
 	for row in order.items:
@@ -687,7 +691,8 @@ def _set_payments(si, payments, on_account=0):
 		p.amount = flt(amounts.get(p.mode_of_payment), p.precision("amount"))
 		p.base_amount = flt(p.amount * flt(si.conversion_rate), p.precision("base_amount"))
 
-	payable = payable_amount(si)
+	# What the loyalty points do not pay (D-371).
+	payable = flt(payable_amount(si) - flt(si.loyalty_amount), si.precision("grand_total"))
 	paid = sum(flt(p.amount) for p in si.payments)
 	if paid + 0.005 < payable and cint(on_account):
 		# The rest stays on the customer's account: the invoice's outstanding amount, a receivable.

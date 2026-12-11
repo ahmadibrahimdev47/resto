@@ -66,6 +66,31 @@ class TestOfflineOrders(IntegrationTestCase):
 		self.assertEqual(self.log(R("offA001")).status, "Synced")
 		self.assertEqual(r["review"], 0)
 
+	def test_an_order_the_server_was_slow_to_answer_is_made_once(self):
+		# The device asked for it, gave up waiting, and went on with a temporary one of the same id.
+		online = floor.create_order(order_type="Dine In", table=TABLE, guests=3, offline_id=R("offA020"))
+		r = self.sync(R("offA020"), order_type="Dine In", table=TABLE, guests=3)
+		self.assertEqual((r["synced"], r["review"]), (online, 0))
+		doc = frappe.get_doc("Resto Order", online)
+		self.assertEqual((doc.offline_no, doc.resto_offline_id, doc.resto_offline_conflict), ("T1-020", R("offA020"), 0))
+		log = self.log(R("offA020"))
+		self.assertEqual((log.status, log.resto_order), ("Synced", online))
+		self.assertEqual(self.sync(R("offA020"), order_type="Dine In", table=TABLE)["synced"], online)
+		# The first request reaching the server last finds the order made meanwhile.
+		synced = self.sync(R("offA021"))["synced"]
+		self.assertEqual(floor.create_order(order_type="Takeaway", offline_id=R("offA021")), synced)
+
+	def test_an_empty_order_cancelled_meanwhile_is_made_again(self):
+		online = floor.create_order(order_type="Takeaway", offline_id=R("offA022"))
+		frappe.db.set_value("Resto Order", online, "status", "Cancelled")
+		self.assertNotEqual(self.sync(R("offA022"))["synced"], online)
+
+	def test_old_keys_go(self):
+		floor.create_order(order_type="Takeaway", offline_id=R("offA023"))
+		frappe.db.set_value(offline.KEY, R("offA023"), "creation", add_to_date(now_datetime(), days=-31), update_modified=False)
+		offline.clear_old_keys()
+		self.assertFalse(frappe.db.exists(offline.KEY, R("offA023")))
+
 	def test_a_clock_in_the_future_is_not_trusted(self):
 		r = self.sync(R("offA002"), made_at=str(add_to_date(now_datetime(), hours=3)))
 		opened = get_datetime(frappe.db.get_value("Resto Order", r["synced"], "opened_at"))

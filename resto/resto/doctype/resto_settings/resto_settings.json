@@ -118,6 +118,10 @@
   "combos",
   "coupons",
   "open_price_items",
+  "loyalty_points",
+  "loyalty_program",
+  "loyalty_min_points",
+  "loyalty_approval",
   "printing_section",
   "cashier_print_method",
   "cashier_printer",
@@ -874,6 +878,38 @@
    "default": "0",
    "label": "Allow Dishes with an Open Price",
    "description": "For a dish sold by its weight or made to order: tick Open Price on its Item, and the cashier types its price when adding it. Each price typed is logged."
+  },
+  {
+   "fieldname": "loyalty_points",
+   "fieldtype": "Check",
+   "default": "0",
+   "label": "Loyalty Points",
+   "description": "A registered customer earns points on each bill and pays with them later, in the payment window. «Set Up Loyalty Points» at the top makes the program from three answers."
+  },
+  {
+   "fieldname": "loyalty_program",
+   "fieldtype": "Link",
+   "options": "Loyalty Program",
+   "label": "Loyalty Program",
+   "depends_on": "loyalty_points",
+   "description": "For the customers who have no program of their own. What earns a point, what it is worth, and when it expires are set on it."
+  },
+  {
+   "fieldname": "loyalty_min_points",
+   "fieldtype": "Int",
+   "default": "0",
+   "non_negative": 1,
+   "label": "Least Points to Use",
+   "depends_on": "loyalty_points",
+   "description": "A customer with fewer points cannot use them yet. 0: any number."
+  },
+  {
+   "fieldname": "loyalty_approval",
+   "fieldtype": "Check",
+   "default": "0",
+   "label": "Using Points Needs a Manager's Approval",
+   "depends_on": "loyalty_points",
+   "description": "The manager's PIN is asked when points pay a bill. Off: each use is only logged."
   },
   {
    "fieldname": "printing_section",

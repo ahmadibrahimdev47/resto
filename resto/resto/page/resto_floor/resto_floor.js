@@ -1952,11 +1952,11 @@ class RestoFloor {
 			primary_action: async (v) => {
 				d.hide();
 				// No connection, full offline mode on (D-360): a temporary order on this device.
-				const temp = { order_type: "Dine In", table: t.name, guests: v.guests };
+				const temp = { order_type: "Dine In", table: t.name, guests: v.guests, offline_id: this.order_key() };
 				if (this.offline && this.can_go_offline()) return this.new_temp(temp);
 				let name;
 				try {
-					name = await call("create_order", { order_type: "Dine In", table: t.name, guests: v.guests }, true, 15000);
+					name = await call("create_order", temp, true, 15000);
 				} catch (err) {
 					if (err && err.network && this.can_go_offline()) return this.new_temp(temp);
 					throw err;
@@ -2240,13 +2240,14 @@ class RestoFloor {
 				const values = await this.customer_values(d, v);
 				if (!values) return;
 				// Hidden once it worked: what was typed stays if the server refuses.
+				const offline_id = this.order_key();
 				let name;
 				try {
-					name = await call("create_order", { order_type, ...values }, true, 15000);
+					name = await call("create_order", { order_type, ...values, offline_id }, true, 15000);
 				} catch (err) {
 					if (!(err && err.network && this.can_go_offline())) throw err;
 					d.hide();
-					return this.new_temp({ order_type, customer_name: values.customer_name, phone: values.phone, address: values.address, delivery_zone: values.delivery_zone, new_customer: values.new_customer });
+					return this.new_temp({ order_type, customer_name: values.customer_name, phone: values.phone, address: values.address, delivery_zone: values.delivery_zone, new_customer: values.new_customer, offline_id });
 				}
 				d.hide();
 				this.load_order(name);
@@ -2793,6 +2794,7 @@ class RestoFloor {
 				${s.drops_count ? metric(__("Cash Drops to the Main Safe"), "-" + money(s.drops_total), __("{0} drops · moved to the safe, not spent", [s.drops_count])) : ""}
 				${s.expenses_count || s.purchases_count || s.advances_count || s.cash_in_count || s.drops_count ? metric(__("Net In for the Shift"), money(s.net_cash), net_caption(s)) : ""}
 				${s.delivery_fees_count ? metric(__("Delivery Fees Changed"), money(s.delivery_fees_off), __("{0} orders · less than the areas' fees", [s.delivery_fees_count])) : ""}
+				${s.points_count ? metric(__("Paid with Loyalty Points"), money(s.points_total), __("{0} points · not money collected", [s.points_count])) : ""}
 				${s.staff_meals_count ? metric(__("Staff Meals"), money(s.staff_meals_cost), __("{0} meals · at stock cost, not cash", [s.staff_meals_count])) : ""}
 			</div>`);
 			const inv = (r.invoices || [])
@@ -3979,6 +3981,11 @@ class RestoFloor {
 		d.show();
 	}
 
+	// The id of an order about to be made (D-370): asked for twice, the server makes it once.
+	order_key() {
+		return this.can_go_offline() ? frappe.utils.get_random(24) : undefined;
+	}
+
 	new_temp(v) {
 		const f = this.floor;
 		const no = next_temp_no();
@@ -3987,7 +3994,8 @@ class RestoFloor {
 			name,
 			temp: 1,
 			offline_no: no,
-			offline_id: frappe.utils.get_random(24),
+			// The server may still be making this very order, too slow to say so.
+			offline_id: v.offline_id || frappe.utils.get_random(24),
 			status: "Open",
 			order_type: v.order_type,
 			resto_table: v.order_type === "Dine In" ? v.table || null : null,
@@ -6372,10 +6380,14 @@ class RestoFloor {
 		// The cash method for "Exact Amount in Cash": the default one when it is cash; none: no fast path.
 		const cash = is_cash(modes.findIndex((m) => m.default)) ? modes.findIndex((m) => m.default) : modes.findIndex((m) => m.type === "Cash");
 		const paid = () => amounts.reduce((s, a) => s + flt(a), 0);
-		const left = () => round(payable - paid());
+		// The customer's loyalty points used on the bill (D-371): the methods pay what they leave.
+		const L = bill.loyalty;
+		let points = 0;
+		const due = () => round(payable - (points ? points * flt(L.value) : 0));
+		const left = () => round(due() - paid());
 		const non_cash = () => amounts.reduce((s, a, i) => (is_cash(i) ? s : s + flt(a)), 0);
 		// What the highlighted method needs to complete the bill, with the other methods' amounts.
-		const need = () => Math.max(round(payable - (paid() - flt(amounts[current]))), 0);
+		const need = () => Math.max(round(due() - (paid() - flt(amounts[current]))), 0);
 		const busy = () => !!this._settling || unsure;
 		let quicks = [];
 		const quick = () => {
@@ -6427,6 +6439,7 @@ class RestoFloor {
 								<span class="rf-spacer"></span><button class="rf-btn rf-sm" data-p="register">${__("Register as a Customer")}</button>
 								<button class="rf-btn rf-sm" data-p="customer">${__("Change Customer")}</button></div>`
 					}
+					${L && (L.points || L.spend_per_point) ? `<div class="rf-pcust rf-ploy"></div>` : ""}
 					${bill.stock_transfer ? `<div class="rf-ptransfer">⇄ ${esc(bill.stock_transfer)}</div>` : ""}
 					<div class="rf-plines">${items}
 						<span class="rf-spacer"></span>
@@ -6436,6 +6449,7 @@ class RestoFloor {
 							${taxes}
 							${bill.rounding_adjustment ? `<div class="rf-trow"><span>${__("Rounding")}</span><span class="rf-spacer"></span><span>${money(bill.rounding_adjustment)}</span></div>` : ""}
 							<div class="rf-grand"><b>${__("To Pay")}</b><span class="rf-spacer"></span><b class="rf-gv">${money(payable)}</b></div>
+							<div class="rf-pused"></div>
 							${bill.guests > 1 ? `<div class="rf-trow rf-muted"><span>${__("Per Guest")} (${bill.guests})</span><span class="rf-spacer"></span><span>${money(bill.per_guest)}</span></div>` : ""}
 						</div>
 					</div>
@@ -6475,8 +6489,59 @@ class RestoFloor {
 				</section>
 			</div>`);
 
+		// What they have, what it is worth, and what this bill gives them. Points paid with earn none.
+		const draw_points = () => {
+			const $l = $w.find(".rf-ploy");
+			if (!$l.length) return;
+			const earns = L.spend_per_point ? Math.floor(round(flt(bill.grand_total) - points * flt(L.value)) / L.spend_per_point) : 0;
+			const worth = round(L.points * flt(L.value));
+			const why = L.points && !L.most && L.points < L.min_points ? ` · ${__("used from {0} points up", [L.min_points])}` : "";
+			$l.html(`<div class="rf-pcwho"><b>${points ? __("{0} points used = {1}", [points, money(points * flt(L.value))]) : __("{0} loyalty points = {1}", [L.points, money(worth)])}</b>
+				<small>${L.tier ? `${esc(L.tier)} · ` : ""}${__("This bill earns {0} points", [earns])}${why}</small></div><span class="rf-spacer"></span>
+				${points ? `<button class="rf-btn rf-sm" data-p="points_off">${__("Take Off")}</button>` : ""}
+				${L.most ? `<button class="rf-btn rf-sm" data-p="points">${points ? __("Change") : __("Use Points")}</button>` : ""}`);
+			$w.find(".rf-pused").html(
+				points
+					? `<div class="rf-trow"><span>${__("Loyalty Points")} (${points})</span><span class="rf-spacer"></span><span dir="ltr">−${money(points * flt(L.value))}</span></div>
+						<div class="rf-grand"><b>${__("Left to Pay")}</b><span class="rf-spacer"></span><b>${money(due())}</b></div>`
+					: ""
+			);
+		};
+		const use_points = (n) => {
+			points = Math.min(Math.max(cint(n), 0), L.most);
+			// What was typed for the old amount is taken off.
+			amounts.fill(0);
+			entry = "";
+			draw();
+			fit();
+		};
+		const ask_points = () => {
+			const pd = new frappe.ui.Dialog({
+				title: __("Use Points"),
+				size: "small",
+				fields: [
+					{
+						fieldname: "points",
+						fieldtype: "Int",
+						label: __("Points to Use"),
+						reqd: 1,
+						default: points || L.most,
+						description: __("At most {0} points on this bill ({1})", [L.most, money(L.most * flt(L.value))]),
+					},
+				],
+				primary_action_label: __("Use Points"),
+				primary_action: (v) => {
+					if (cint(v.points) > L.most || cint(v.points) < 0)
+						return frappe.show_alert({ message: __("At most {0} points can be used on this bill", [L.most]), indicator: "orange" });
+					pd.hide();
+					use_points(v.points);
+				},
+			});
+			pd.show();
+		};
 		const draw = () => {
 			const rest = left();
+			draw_points();
 			$w.find(".rf-mth").each((i, el) => {
 				// The amount on it, else what it means (D-336): only cash gives change.
 				const hint = is_cash(i) ? __("Cash · gives change", null, "Resto Payment") : __("The exact amount only", null, "Resto Payment");
@@ -6513,7 +6578,7 @@ class RestoFloor {
 			}
 			const $acc = $w.find(".rf-onacc");
 			$acc.toggle(rest > EPS);
-			const over = non_cash() > payable + EPS;
+			const over = non_cash() > due() + EPS;
 			let note = "";
 			if (unsure) note = __("The answer did not arrive. Press Complete Payment again to check: the bill is not taken twice.");
 			else if (over) note = __("Card and bank payments cannot be more than the bill; only cash can give change");
@@ -6538,7 +6603,7 @@ class RestoFloor {
 			done.prop("disabled", !!this._settling || over || (rest > EPS && !(on_account && $acc.is(":visible"))));
 			$w.find(".rf-pfree").prop("disabled", done.prop("disabled") || rest > EPS);
 			$w.find("[data-p=exact]").toggle(cash >= 0).prop("disabled", busy());
-			$w.find(".rf-k, .rf-qa, .rf-mth, .rf-onacc input, [data-p=customer], [data-p=register], [data-p=split]").prop("disabled", busy());
+			$w.find(".rf-k, .rf-qa, .rf-mth, .rf-onacc input, [data-p=customer], [data-p=register], [data-p=split], [data-p=points], [data-p=points_off]").prop("disabled", busy());
 		};
 		const set_amount = (v) => {
 			let a = Math.max(num(v), 0);
@@ -6565,7 +6630,7 @@ class RestoFloor {
 			if (this._settling) return;
 			const rest = left();
 			const owed = rest > EPS && on_account ? rest : 0;
-			if ((rest > EPS && !owed) || non_cash() > payable + EPS) return;
+			if ((rest > EPS && !owed) || non_cash() > due() + EPS) return;
 			// What is sent is what was on the screen when Complete was pressed.
 			const payments = modes.map((m, i) => ({ mode_of_payment: m.mode_of_payment, amount: round(amounts[i]) }));
 			this._settling = true;
@@ -6573,9 +6638,12 @@ class RestoFloor {
 			let r;
 			try {
 				let ok = {};
-				if (owed && bill.on_account_needs_approval) {
-					// The customer has no credit limit: a manager approves this amount on account.
-					ok = await ask_approval(this.floor, __("{0} on the account of {1} (no credit limit)", [money(owed), bill.on_account_customer_name || bill.on_account_customer]));
+				const needs = [];
+				// The customer has no credit limit: a manager approves this amount on account.
+				if (owed && bill.on_account_needs_approval) needs.push(__("{0} on the account of {1} (no credit limit)", [money(owed), bill.on_account_customer_name || bill.on_account_customer]));
+				if (points && L.needs_approval) needs.push(__("{0} points used = {1}", [points, money(points * flt(L.value))]));
+				if (needs.length) {
+					ok = await ask_approval(this.floor, needs.join(" · "));
 					if (!ok) return;
 				}
 				r = await call(
@@ -6590,6 +6658,7 @@ class RestoFloor {
 						free_table: free_table ? 1 : 0,
 						// The customer the card showed: the server bills exactly that one (D-322).
 						customer: bill.customer,
+						points,
 						...ok,
 					},
 					false, // the button shows it is saving; the window is not greyed out
@@ -6616,7 +6685,7 @@ class RestoFloor {
 			if (cash < 0 || busy()) return;
 			const others = amounts.reduce((s, a, i) => (i === cash ? s : s + flt(a)), 0);
 			current = cash;
-			amounts[cash] = Math.max(round(payable - others), 0);
+			amounts[cash] = Math.max(round(due() - others), 0);
 			entry = "";
 			draw();
 			settle();
@@ -6645,6 +6714,8 @@ class RestoFloor {
 			if (p === "done_free") return settle(true);
 			if (p === "exact") return exact_cash();
 			if (busy()) return;
+			if (p === "points") return ask_points();
+			if (p === "points_off") return use_points(0);
 			d.hide();
 			if (p === "split") return this.split();
 			if (p === "coupon") return this.coupon(() => this.pay());
@@ -6658,7 +6729,7 @@ class RestoFloor {
 		// the rest goes on account), pays the exact amount in cash when cash is highlighted and nothing
 		// is added yet, and otherwise puts what is left on the highlighted method (Enter again pays).
 		d.$wrapper.on("keydown", (e) => {
-			if ($(e.target).is("input[type=checkbox], [data-p=customer], [data-p=register], [data-p=split]")) return;
+			if ($(e.target).is("input[type=checkbox], [data-p=customer], [data-p=register], [data-p=split], [data-p=points], [data-p=points_off]")) return;
 			const k = String(e.key || "")
 				.replace(/[\u0660-\u0669]/g, (c) => String(c.charCodeAt(0) - 0x660))
 				.replace(/[\u06f0-\u06f9]/g, (c) => String(c.charCodeAt(0) - 0x6f0));
@@ -6732,7 +6803,8 @@ class RestoFloor {
 			indicator: "green",
 			message: `<div class="rf-paidmsg">${__("Invoice")} <a href="/app/sales-invoice/${esc(r.sales_invoice)}"><b>${esc(r.sales_invoice)}</b></a>
 				${r.change_amount ? `<div class="rf-paidchg">${__("Change", null, "Resto")}: <b>${money(r.change_amount)}</b></div>` : ""}
-				${r.outstanding_amount > 0.005 ? `<div class="text-warning"><b>${__("On account of {0}: {1}", [esc(bill.on_account_customer_name || bill.on_account_customer), money(r.outstanding_amount)])}</b></div>` : `<div class="rf-paidfull">${__("Paid in Full")} ✓</div>`}</div>`,
+				${r.outstanding_amount > 0.005 ? `<div class="text-warning"><b>${__("On account of {0}: {1}", [esc(bill.on_account_customer_name || bill.on_account_customer), money(r.outstanding_amount)])}</b></div>` : `<div class="rf-paidfull">${__("Paid in Full")} ✓</div>`}
+				${r.loyalty ? `<div class="text-muted">${[r.loyalty.used ? __("{0} points used = {1}", [r.loyalty.used, money(r.loyalty.amount)]) : "", __("{0} points earned", [r.loyalty.earned]), __("Points balance: {0}", [r.loyalty.balance])].filter(Boolean).join(" · ")}</div>` : ""}</div>`,
 			primary_action: {
 				// The receipt printed by itself (cashier printer, or this browser): this prints it again.
 				label: r.receipt_mode === "server" || auto || r.receipt_printed ? __("Print Again") : __("Print Receipt"),

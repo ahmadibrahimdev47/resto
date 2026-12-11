@@ -434,6 +434,7 @@ class TestRestaurantFlow(IntegrationTestCase):
 			("Resto Table Analysis", [{"group_by": g} for g in ("Table", "Hall", "Waiter", "Weekday", "Hour")]),
 			("Resto Voids and Discounts", [{"type": t} for t in ("Voided Items", "Discounts", "Delivery Fees", "Open Price", "Cancelled Orders", "Cancelled Invoices")]),
 			("Resto Delivery by Area", [{}]),
+			("Resto Offers and Discounts", [{"view": "Offers"}, {"view": "Bills"}]),
 			("Resto Kitchen vs Invoices", [{"show": "All Lines"}, {"show": "Exceptions"}, {"station": "Grill"}]),
 			("Resto Offline Orders", [{}, {"show": "Exceptions"}, {"device": "T9"}]),
 			("Resto Waste Analysis", [{"group_by": g} for g in ("Item", "Item Group", "Reason", "Day")]),

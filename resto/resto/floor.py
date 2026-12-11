@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, nowdate
 
-from resto.resto import approval, billing, combos, coupons, delivery, kitchen, offers, open_price, packaging, pricing, printing, shift, sides, sold_out
+from resto.resto import approval, billing, combos, coupons, delivery, kitchen, loyalty, offers, open_price, packaging, pricing, printing, shift, sides, sold_out
 from resto.resto.doctype.resto_modifier_group.resto_modifier_group import groups_for_item
 from resto.resto.doctype.resto_order.resto_order import ACTIVE, default_service_percent, discount_limit
 from resto.resto.utils import (
@@ -742,10 +742,19 @@ def register_order_customer(order, customer_name=None, phone=None, address=None)
 @frappe.whitelist(methods=["POST"])
 def create_order(
 	order_type="Dine In", table=None, guests=1, customer=None, customer_name=None, phone=None, address=None, new_customer=0,
-	delivery_zone=None,
+	delivery_zone=None, offline_id=None,
 ):
+	"""offline_id: the device's id of this order while full offline mode is on. Asked again with it, as
+	a temporary order when the answer was too slow, the order is this same one (D-370)."""
 	require_role(WAITER, CASHIER)
 	shift.require_ordering()
+	from resto.resto import offline
+
+	offline_id = offline._ref(offline_id, _("offline id")) if offline_id and offline.full_offline_on() else None
+	if offline_id:
+		made = offline.claim(offline_id)
+		if made:
+			return made
 	customer, customer_name, phone, address = _customer_details(
 		customer, customer_name, phone, address, new_customer, order_type
 	)
@@ -765,6 +774,8 @@ def create_order(
 	)
 	order.flags.ignore_permissions = True
 	order.insert()
+	if offline_id:
+		offline.claimed(offline_id, order.name)
 	if order.resto_table:
 		# Seated on a table still held by guests who paid: they left (Seat New Guests, D-294).
 		_free_paid_tables(order.resto_table, _("Table freed: new guests seated"))
@@ -1870,11 +1881,12 @@ def request_bill(order):
 
 @frappe.whitelist(methods=["POST"])
 def settle(
-	order, payments, lines=None, expected=None, request_id=None, on_account=0, approver=None, pin=None, free_table=0, customer=None
+	order, payments, lines=None, expected=None, request_id=None, on_account=0, approver=None, pin=None, free_table=0, customer=None,
+	points=0,
 ):
 	"""free_table: «Pay and Free the Table» (D-294): the payment that closes a dine-in order frees its
 	table too; without it the table stays taken, paid, until it is freed. customer: the bill's customer
-	(D-322), as get_bill showed it."""
+	(D-322), as get_bill showed it. points: their loyalty points used on it (D-371)."""
 	customer = customer or None
 	require_role(CASHIER)
 	# A retried click after the last payment closed the order gets the same invoice back.
@@ -1883,7 +1895,8 @@ def settle(
 		return _settle_result(doc, billing.settle(doc, _loads(payments, []), request_id=request_id))
 	if cint(on_account) and expected not in (None, ""):
 		# Refused before anything goes to the kitchen; the amount left owed is the one approved.
-		owed = max(flt(expected) - billing._sent_total(_loads(payments, [])), 0)
+		used = loyalty.value_of(doc, billing.registered_customer(doc, customer), points)
+		owed = max(flt(expected) - used - billing._sent_total(_loads(payments, [])), 0)
 		billing.check_on_account(doc, approver, pin, owed, customer)
 	if doc.order_type != "Dine In" and any(d.kitchen_status == "Not Sent" for d in doc.active_lines()):
 		# Takeaway and delivery can be paid first; the kitchen still gets the order.
@@ -1905,6 +1918,7 @@ def settle(
 		approver=approver,
 		pin=pin,
 		customer=customer,
+		points=points,
 	)
 	return _settle_result(doc, si)
 
@@ -1917,6 +1931,7 @@ def _settle_result(doc, si):
 		"paid_amount": si.paid_amount,
 		"change_amount": si.change_amount,
 		"outstanding_amount": si.outstanding_amount,
+		"loyalty": loyalty.of_bill(si),
 		"status": frappe.db.get_value("Resto Order", doc.name, "status"),
 		"print_format": frappe.db.get_value("POS Profile", doc.pos_profile, "print_format"),
 		"receipt_on_printer": printing.receipt_on_printer(),

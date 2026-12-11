@@ -74,8 +74,10 @@ doc_events = {
 		"before_validate": "resto.resto.packaging.drop_from_return",
 		"validate": "resto.resto.billing.validate_sales_invoice",
 		"before_submit": "resto.resto.billing.before_sales_invoice_submit",
+		# The points a returned bill earned are taken back (D-371).
+		"on_submit": "resto.resto.loyalty.on_return",
 		"before_cancel": "resto.resto.billing.before_sales_invoice_cancel",
-		"on_cancel": "resto.resto.billing.on_sales_invoice_cancel",
+		"on_cancel": ["resto.resto.billing.on_sales_invoice_cancel", "resto.resto.loyalty.on_return_cancel"],
 	},
 	# A customer's debt paid to a cashier with an open shift goes into that shift's drawer.
 	# A cash account taken below zero is warned about or refused (D-257).
@@ -108,10 +110,10 @@ get_website_user_home_page = "resto.resto.landing.home_page"
 
 scheduler_events = {
 	# «إهلاك شهري ثابت» (D-319): posted on the month's last day, once.
-	"daily": ["resto.api.refresh_recipe_costs", "resto.resto.depreciation.post_monthly"],
+	"daily": ["resto.api.refresh_recipe_costs", "resto.resto.depreciation.post_monthly", "resto.resto.offline.clear_old_keys"],
 	# The nightly backup and its off-site copy (D-256): managers are told once a day while late.
 	"hourly": ["resto.resto.backup_watch.check", "resto.resto.floor.free_forgotten_tables"],
 }
 
 # The shift print format reads the items sold and the debts collected (D-206).
-jinja = {"methods": ["resto.resto.shift.shift_print_data", "resto.resto.sides.sides_html"]}
+jinja = {"methods": ["resto.resto.shift.shift_print_data", "resto.resto.sides.sides_html", "resto.resto.loyalty.receipt_points"]}

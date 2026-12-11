@@ -53,6 +53,7 @@ class SetupCheck:
 			self.check_staff_advance,
 			self.check_main_safe,
 			self.check_salaries,
+			self.check_loyalty,
 			self.check_recipe_precision,
 			self.check_modifiers,
 			self.check_sides,
@@ -675,6 +676,19 @@ class SetupCheck:
 			self.warn(area, _("Workers with no Monthly Salary: {0}").format(short(missing)))
 		else:
 			self.ok(area, _("Salaries are posted to {0}").format(name))
+
+	def check_loyalty(self):
+		"""Loyalty points (D-371): the program they run on."""
+		from resto.resto import loyalty
+
+		if not cint(self.s.get("loyalty_points")):
+			return
+		area = _("Loyalty Points")
+		problem = loyalty.problem(self.s)
+		if problem:
+			self.warn(area, problem)
+		else:
+			self.ok(area, _("Customers earn and use points by the Loyalty Program {0}").format(self.s.loyalty_program))
 
 
 def short(names, limit=15):
