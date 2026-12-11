@@ -40,8 +40,9 @@ ORDER = (
 )
 COLORS = {**kitchen.COLORS, NOT_SAVED: "red", NOT_ON_ORDER: "red", REVIEW: "orange", FIXED: "blue", NOT_PRINTED: "gray"}
 FINE = (FIXED, kitchen.STAFF_MEAL, kitchen.BILLED, NOT_PRINTED)
-# Cooked from the paper and paid for by nobody (an open order may still be billed).
-LOST = (NOT_SAVED, NOT_ON_ORDER, kitchen.UNBILLED_CLOSED, kitchen.CANCELLED)
+# Cooked from the paper and paid for by nobody (an open order may still be billed; a cancelled one has
+# its own figure, as somebody decided it).
+LOST = (NOT_SAVED, NOT_ON_ORDER, kitchen.UNBILLED_CLOSED)
 
 
 def execute(filters=None):
@@ -379,5 +380,6 @@ def _summary(orders, dishes):
 		{"label": _("Billed Amount"), "value": sum(flt(d.billed_amount) for d in dishes), "datatype": "Currency", "indicator": "Green"},
 		{"label": _("Not Billed: Order Open"), "value": money(kitchen.OPEN), "datatype": "Currency", "indicator": "Orange"},
 		{"label": _("Voided After Sending"), "value": money(kitchen.VOIDED), "datatype": "Currency", "indicator": "Orange"},
+		{"label": _("Sent, Order Cancelled"), "value": money(kitchen.CANCELLED), "datatype": "Currency", "indicator": "Red"},
 		{"label": _("Printed, Never Billed"), "value": money(*LOST), "datatype": "Currency", "indicator": "Red"},
 	]
