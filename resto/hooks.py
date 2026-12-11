@@ -71,7 +71,8 @@ doc_events = {
 	},
 	"Sales Invoice": {
 		# A return never takes packaging or consumables back into stock (D-217, D-224).
-		"before_validate": "resto.resto.packaging.drop_from_return",
+		# The loyalty program is the one the floor chose, not the customer's fetched over it (D-375).
+		"before_validate": ["resto.resto.packaging.drop_from_return", "resto.resto.loyalty.keep_program"],
 		"validate": "resto.resto.billing.validate_sales_invoice",
 		"before_submit": "resto.resto.billing.before_sales_invoice_submit",
 		# The points a returned bill earned are taken back (D-371).

@@ -95,7 +95,7 @@ def put(si, order, customer, points=0, approver=None, pin=None):
 	points = cint(points)
 	program = program_of(customer, si.company, settings)
 	# Never a program that came from elsewhere (the walk-in customer's, or with points off).
-	si.loyalty_program = program.name if program else None
+	si.loyalty_program = si.flags.resto_loyalty_program = program.name if program else None
 	if not points:
 		return
 	if points < 0 or not program:
@@ -133,6 +133,20 @@ def put(si, order, customer, points=0, approver=None, pin=None):
 	si.loyalty_amount = amount
 	si.loyalty_redemption_account = program.expense_account
 	si.loyalty_redemption_cost_center = program.cost_center or si.cost_center
+
+
+def keep_program(doc, method=None):
+	"""Sales Invoice before validate: ERPNext fetches the program from the customer on every save, over
+	what was set (D-375). A floor bill keeps the one put() chose, none included: the first bill earns,
+	and with points off none does. A return of one has none, so on_return() takes the points back."""
+	if cint(doc.is_return):
+		if doc.return_against and frappe.db.get_value("Sales Invoice", doc.return_against, "resto_order"):
+			doc.loyalty_program = None
+	elif doc.get("resto_order"):
+		if "resto_loyalty_program" in doc.flags:
+			doc.loyalty_program = doc.flags.resto_loyalty_program
+		else:  # saved again later: as it was
+			doc.loyalty_program = None if doc.is_new() else frappe.db.get_value("Sales Invoice", doc.name, "loyalty_program")
 
 
 def enroll(si):

@@ -124,6 +124,22 @@ class TestLoyalty(IntegrationTestCase):
 		self.assertFalse(self.pay(order)[0].loyalty_program)
 		self.assertEqual(self.balance(), 0)
 
+	def test_points_off_or_not_for_here_earn_nothing_for_one_who_has_the_program(self):
+		self.pay(self.order())
+		held = self.balance()
+		self.assertGreater(held, 0)
+		self.assertEqual(frappe.db.get_value("Customer", self.guest, "loyalty_program"), self.program)
+		self.settings(loyalty_points=0)
+		si, r = self.pay(self.order())
+		self.assertFalse(frappe.db.get_value("Sales Invoice", si.name, "loyalty_program"))
+		self.assertIsNone(r["loyalty"])
+		self.assertEqual(self.balance(), held)
+		# Their program has not started yet: not one to use here.
+		self.settings(loyalty_points=1)
+		frappe.db.set_value("Loyalty Program", self.program, "from_date", add_days(nowdate(), 5))
+		self.assertFalse(self.pay(self.order())[0].loyalty_program)
+		self.assertEqual(self.balance(), held)
+
 	def test_never_more_points_than_held_or_than_the_bill(self):
 		self.earned(40)
 		self.assertRaises(frappe.ValidationError, self.pay, self.order(), points=41)
@@ -190,6 +206,7 @@ class TestLoyalty(IntegrationTestCase):
 		ret = make_sales_return(si.name)
 		ret.insert()
 		ret.submit()
+		self.assertFalse(ret.loyalty_program)
 		self.assertEqual(self.balance(), 30)
 		ret.cancel()
 		self.assertGreater(self.balance(), 30)
