@@ -11,7 +11,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import offline, packaging, set_offers, sides, sources
+from resto.resto import offline, packaging, pricing, set_offers, sides, sources
 from resto.resto.doctype.resto_order.resto_order import discounted
 from resto.resto.utils import CASHIER, get_settings, has_role, publish, require_role
 
@@ -231,8 +231,9 @@ def build_invoice(order, lines=None, customer=None):
 		prices.append((0, 0, None))
 
 	# ERPNext fills accounts, warehouse, cost center, payments and the tax template from the
-	# POS Profile.
-	si.set_missing_values()
+	# POS Profile. The rows' prices are the order's: none of them goes on a price list (D-369).
+	with pricing.lists_unchanged([d.item_code for d in si.items]):
+		si.set_missing_values()
 	# The POS Profile may switch pricing rules back on, and a "free item" rule adds rows.
 	si.ignore_pricing_rule = 1
 	free = [d for d in si.items if d.get("is_free_item")]
@@ -619,18 +620,19 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 	transfer = packaging.post_transfers(si, order.name)
 
 	si.flags.ignore_permissions = True
-	si.insert()
-	if transfer:
-		frappe.db.set_value("Stock Entry", transfer, "resto_sales_invoice", si.name, update_modified=False)
-	# Hooks of other apps run on save (POSNext rewrites tax rows); the guest paid the bill shown,
-	# so the saved invoice must be exactly that bill.
-	if abs(payable_amount(si) - payable) > 0.005:
-		frappe.throw(
-			_("The saved invoice total {0} differs from the bill {1}; nothing was billed. Run the Setup Check in Resto Settings.").format(
-				frappe.format(payable_amount(si), "Currency"), frappe.format(payable, "Currency")
+	with pricing.lists_unchanged([d.item_code for d in si.items]):
+		si.insert()
+		if transfer:
+			frappe.db.set_value("Stock Entry", transfer, "resto_sales_invoice", si.name, update_modified=False)
+		# Hooks of other apps run on save (POSNext rewrites tax rows); the guest paid the bill shown,
+		# so the saved invoice must be exactly that bill.
+		if abs(payable_amount(si) - payable) > 0.005:
+			frappe.throw(
+				_("The saved invoice total {0} differs from the bill {1}; nothing was billed. Run the Setup Check in Resto Settings.").format(
+					frappe.format(payable_amount(si), "Currency"), frappe.format(payable, "Currency")
+				)
 			)
-		)
-	si.submit()
+		si.submit()
 
 	billed = si.flags.resto_lines
 	for row in order.items:

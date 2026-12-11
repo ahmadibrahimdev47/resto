@@ -14,6 +14,7 @@ from resto.tests import fixtures as fx
 DELIVERY = "Resto Test Delivery Prices"
 TAKEAWAY = "Resto Test Takeaway Prices"
 BUYING = "Resto Test Buying Only"
+STOCK = ("auto_insert_price_list_rate_if_missing", "update_existing_price_list_rate", "update_price_list_based_on")
 
 
 class TestPrices(IntegrationTestCase):
@@ -50,7 +51,7 @@ class TestPrices(IntegrationTestCase):
 			for name in frappe.get_all("Resto Order", filters={"resto_table": "T4", "status": ("in", ("Open", "Bill Requested"))}, pluck="name"):
 				frappe.db.set_value("Resto Order", name, "status", "Cancelled")
 		else:
-			args.update(customer_name="Price Guest")
+			args.update(customer_name="Price Guest", address="Street 1")
 		order = floor.create_order(**args)
 		floor.add_items(order, json.dumps([{"item_code": "DISH-FRIES", "qty": 2}, {"item_code": "DRK-COLA", "qty": 1}]))
 		return order
@@ -86,6 +87,35 @@ class TestPrices(IntegrationTestCase):
 		# The header keeps the POS Profile's list (ERPNext sets it on every save); the rates are the order's.
 		fries = next(d for d in si.items if d.item_code == "DISH-FRIES")
 		self.assertEqual((fries.price_list_rate, fries.rate), (50, 50))
+
+	def test_billing_writes_nothing_on_a_price_list(self):
+		# A manager (here Administrator) may write Item Prices, so ERPNext would.
+		kept = {f: frappe.db.get_single_value("Stock Settings", f) for f in STOCK}
+		self.addCleanup(self.stock, **kept)
+		self.stock(auto_insert_price_list_rate_if_missing=1, update_existing_price_list_rate=1, update_price_list_based_on="Rate")
+		fee = frappe.db.get_single_value("Resto Settings", "delivery_fee_item")
+		frappe.db.delete("Item Price", {"item_code": fee})
+		order = self.order("Delivery")  # fries at 50 from its own list: 40 on the POS Profile's
+		floor.set_delivery(order, 30)
+
+		def prices():
+			rows = frappe.get_all("Item Price", filters={"item_code": ("in", ("DISH-FRIES", "DRK-COLA", fee))}, fields=["name", "price_list_rate"])
+			return {r.name: r.price_list_rate for r in rows}
+
+		before = prices()
+		frappe.clear_messages()
+		floor.send_to_kitchen(order)
+		bill = floor.get_bill(order)
+		self.assertEqual(prices(), before)  # the bill shown, then the bill paid
+		result = floor.settle(order, json.dumps([{"mode_of_payment": "Cash", "amount": bill["payable"]}]))
+		self.assertEqual(prices(), before)
+		self.assertFalse([m for m in frappe.message_log if fee in str(m.get("message"))])
+		rates = {d.item_code: d.rate for d in frappe.get_doc("Sales Invoice", result["sales_invoice"]).items}
+		self.assertEqual((rates["DISH-FRIES"], rates[fee]), (50, 30))
+
+	def stock(self, **values):
+		frappe.db.set_single_value("Stock Settings", values)
+		frappe.clear_document_cache("Stock Settings", "Stock Settings")
 
 	def test_the_menu_shows_each_order_types_own_price(self):
 		menu = floor.get_menu()

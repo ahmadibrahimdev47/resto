@@ -129,6 +129,7 @@ class TestOpenPrice(IntegrationTestCase):
 		row = next(d for d in si.items if d.item_code == FISH)
 		self.assertEqual(flt(row.rate), 180)
 		self.assertIn("1.5 kg", row.description)
+		self.assertFalse(frappe.db.exists("Item Price", {"item_code": FISH}))
 		filters = {"company": fx.COMPANY, "from_date": nowdate(), "to_date": nowdate(), "type": "Open Price"}
 		line = next(d for d in voids(filters)[1] if d.resto_order == order)
 		self.assertEqual((flt(line.rate), line.typed_by), (180, "Administrator"))

@@ -2,9 +2,11 @@
 list. Dine in, takeaway and delivery may each have their own selling list. A list needs only the dishes
 whose price differs: a dish with no price in its order type's list is sold at the base list's price."""
 
+from contextlib import contextmanager
+
 import frappe
 from frappe import _
-from frappe.utils import flt, get_datetime, getdate
+from frappe.utils import cint, flt, get_datetime, getdate
 
 from resto.resto.utils import get_settings
 
@@ -115,6 +117,46 @@ def list_prices(price_list, day=None, item_codes=None):
 			continue
 		prices[p.item_code] = flt(p.price_list_rate)
 	return prices
+
+
+@contextmanager
+def lists_unchanged(item_codes):
+	"""Billing writes no price on a price list (D-369). With Stock Settings' «auto insert» on, ERPNext adds
+	the price of an invoice row as the item's list price when it has none (and «update existing» changes
+	the one it has), if the user may write Item Prices: an open price typed once, a delivery fee or a
+	discounted price would become the menu's. Whatever it wrote for these items is taken back, in the same
+	transaction, with its message. The settings stay as they are for every other document."""
+	watched = [f for f in ("auto_insert_price_list_rate_if_missing", "update_existing_price_list_rate") if cint(frappe.db.get_single_value("Stock Settings", f))]
+	item_codes = list({c for c in item_codes if c})
+	if not watched or not item_codes:
+		yield
+		return
+
+	def prices():
+		rows = frappe.get_all(
+			"Item Price",
+			filters={"item_code": ("in", item_codes)},
+			fields=["name", "item_code", "price_list", "price_list_rate"],
+		)
+		return {r.name: r for r in rows}
+
+	before, told = prices(), len(frappe.message_log)
+	yield
+	written = []
+	for name, row in prices().items():
+		if name not in before:
+			frappe.delete_doc("Item Price", name, ignore_permissions=True, force=True, delete_permanently=True)
+		elif flt(row.price_list_rate) != flt(before[name].price_list_rate):
+			frappe.db.set_value("Item Price", name, "price_list_rate", before[name].price_list_rate, update_modified=False)
+		else:
+			continue
+		written.append(row)
+	if written:
+		frappe.local.message_log = frappe.message_log[:told] + [
+			m
+			for m in frappe.message_log[told:]
+			if not (m.get("alert") and any(r.item_code in str(m.get("message")) and r.price_list in str(m.get("message")) for r in written))
+		]
 
 
 def price_list_problem(price_list, base=None):
