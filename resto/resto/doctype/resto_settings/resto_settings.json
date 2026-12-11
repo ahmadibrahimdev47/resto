@@ -98,6 +98,9 @@
   "delivery_fee_item",
   "column_break_delivery",
   "delivery_fee",
+  "delivery_fee_approval",
+  "delivery_zones_section",
+  "delivery_zones",
   "packaging_section",
   "consumables",
   "auto_transfer_shortage",
@@ -741,7 +744,27 @@
    "default": "0",
    "fieldname": "delivery_fee",
    "fieldtype": "Currency",
-   "label": "Default Delivery Fee"
+   "label": "Default Delivery Fee",
+   "description": "For an order with no area, or when no areas are listed below."
+  },
+  {
+   "fieldname": "delivery_fee_approval",
+   "fieldtype": "Check",
+   "default": "0",
+   "label": "Changing the Delivery Fee Needs a Manager",
+   "description": "A fee other than the area's asks for a manager's PIN. Off, the cashier changes it, and it is logged and shown at the shift's close all the same."
+  },
+  {
+   "fieldname": "delivery_zones_section",
+   "fieldtype": "Section Break",
+   "label": "Delivery Areas"
+  },
+  {
+   "fieldname": "delivery_zones",
+   "fieldtype": "Table",
+   "options": "Resto Delivery Zone",
+   "label": "Delivery Areas",
+   "description": "Each area with its fee. The cashier picks the area on a delivery order and its fee comes by itself; a registered customer's area is remembered for next time."
   },
   {
    "fieldname": "packaging_section",
@@ -933,7 +956,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 03:00:00.000000",
+ "modified": "2026-12-12 06:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

@@ -27,6 +27,15 @@ class RestoSettings(Document):
 					)
 				)
 
+		seen = set()
+		for row in self.get("delivery_zones") or []:
+			row.zone = (row.zone or "").strip()
+			if flt(row.fee) < 0:
+				frappe.throw(_("Delivery fee cannot be negative"))
+			if row.zone in seen:
+				frappe.throw(_("The delivery area {0} is listed twice").format(frappe.bold(row.zone)))
+			seen.add(row.zone)
+
 		if self.waste_account:
 			company, is_group = frappe.db.get_value(
 				"Account", self.waste_account, ["company", "is_group"]

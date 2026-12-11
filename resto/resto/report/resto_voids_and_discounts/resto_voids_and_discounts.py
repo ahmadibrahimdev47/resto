@@ -1,4 +1,5 @@
-"""Control report: voided items, discounts, item discounts, free extras, cancelled orders and cancelled invoices."""
+"""Control report: voided items, discounts, item discounts, free extras, changed delivery fees,
+cancelled orders and cancelled invoices."""
 
 import frappe
 from frappe import _
@@ -15,6 +16,7 @@ def execute(filters=None):
 		"Discounts": discounts,
 		"Item Discounts": item_discounts,
 		"Free Extras": free_extras,
+		"Delivery Fees": delivery_fees,
 		"Cancelled Orders": cancelled_orders,
 		"Cancelled Invoices": cancelled_invoices,
 	}[kind](filters)
@@ -139,6 +141,43 @@ def item_discounts(filters):
 		{"label": _("Discounted Lines"), "value": len(data), "datatype": "Int"},
 		{"label": _("Total Discount"), "value": sum(flt(d.discount) for d in data), "datatype": "Currency", "indicator": "Orange"},
 		{"label": _("Given Free (Value at Cost)"), "value": sum(flt(d.cost) for d in data if flt(d.discount_percentage) >= 100), "datatype": "Currency", "indicator": "Red"},
+	]
+	return columns, data, None, None, summary
+
+
+def delivery_fees(filters):
+	"""Delivery fees other than the area's or the default one (D-365): changed or waived, by whom."""
+	data = frappe.db.sql(
+		"""
+		select date(o.opened_at) as date, o.name as resto_order, o.customer_name, o.delivery_zone,
+			o.usual_delivery_fee as usual, o.delivery_fee as fee, o.usual_delivery_fee - o.delivery_fee as less_by,
+			o.delivery_fee_by as changed_by, o.status as order_status
+		from `tabResto Order` o
+		where o.company = %(company)s and o.order_type = 'Delivery' and ifnull(o.delivery_fee_by, '') != ''
+			and o.status not in ('Cancelled', 'Merged') and date(o.opened_at) between %(from_date)s and %(to_date)s
+		order by o.opened_at
+		""",
+		filters,
+		as_dict=True,
+	)
+	for d in data:
+		d.change = _("Waived") if not flt(d.fee) else _("Changed")
+	columns = [
+		{"fieldname": "date", "label": _("Date"), "fieldtype": "Date", "width": 100},
+		link("resto_order", _("Order"), "Resto Order"),
+		{"fieldname": "customer_name", "label": _("Customer"), "fieldtype": "Data", "width": 150},
+		{"fieldname": "delivery_zone", "label": _("Delivery Area"), "fieldtype": "Data", "width": 140},
+		{"fieldname": "usual", "label": _("Usual Delivery Fee"), "fieldtype": "Currency", "width": 120},
+		{"fieldname": "fee", "label": _("Delivery Fee"), "fieldtype": "Currency", "width": 110},
+		{"fieldname": "less_by", "label": _("Less by"), "fieldtype": "Currency", "width": 110},
+		{"fieldname": "change", "label": _("Change", context="Resto Delivery"), "fieldtype": "Data", "width": 90},
+		link("changed_by", _("Changed By"), "User"),
+		{"fieldname": "order_status", "label": _("Order Status"), "fieldtype": "Data", "width": 100},
+	]
+	summary = [
+		{"label": _("Delivery Fees Changed"), "value": len(data), "datatype": "Int"},
+		{"label": _("Waived"), "value": sum(1 for d in data if not flt(d.fee)), "datatype": "Int"},
+		{"label": _("Less than the areas' fees"), "value": sum(flt(d.less_by) for d in data), "datatype": "Currency", "indicator": "Orange"},
 	]
 	return columns, data, None, None, summary
 

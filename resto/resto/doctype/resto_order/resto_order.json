@@ -51,6 +51,9 @@
   "column_break_5",
   "service_charge_percent",
   "delivery_fee",
+  "delivery_zone",
+  "usual_delivery_fee",
+  "delivery_fee_by",
   "extra_packaging",
   "bill_section",
   "bill_service_amount",
@@ -304,6 +307,31 @@
    "fieldtype": "Currency",
    "depends_on": "eval:doc.order_type=='Delivery'",
    "label": "Delivery Fee"
+  },
+  {
+   "fieldname": "delivery_zone",
+   "fieldtype": "Data",
+   "label": "Delivery Area",
+   "depends_on": "eval:doc.order_type=='Delivery'",
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "usual_delivery_fee",
+   "fieldtype": "Currency",
+   "label": "Usual Delivery Fee",
+   "depends_on": "delivery_fee_by",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "The area's fee, or the default one, when it was set on the order."
+  },
+  {
+   "fieldname": "delivery_fee_by",
+   "fieldtype": "Link",
+   "options": "User",
+   "label": "Delivery Fee Changed By",
+   "depends_on": "delivery_fee_by",
+   "read_only": 1,
+   "no_copy": 1
   },
   {
    "fieldname": "extra_packaging",
@@ -568,7 +596,7 @@
  "is_submittable": 0,
  "istable": 0,
  "links": [],
- "modified": "2026-12-11 23:30:00.000000",
+ "modified": "2026-12-12 06:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Order",

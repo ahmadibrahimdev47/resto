@@ -81,7 +81,7 @@ class SetupCheck:
 				self.error(area, _("{0} is not set in Resto Settings").format(label))
 		if s.selling_price_list and not frappe.db.get_value("Price List", s.selling_price_list, "enabled"):
 			self.error(area, _("Price list {0} is disabled").format(s.selling_price_list))
-		from resto.resto.pricing import TYPE_FIELDS, base_price_list, price_list_problem
+		from resto.resto.pricing import TYPE_FIELDS, base_price_list, list_prices, price_list_problem
 
 		base = base_price_list(s)
 		for order_type, field in TYPE_FIELDS.items():
@@ -89,8 +89,17 @@ class SetupCheck:
 				problem = price_list_problem(s.get(field), base)
 				if problem:
 					self.error(area, _("{0} orders: {1}").format(_(order_type, context="Resto"), problem))
+				elif s.get(field) != base and not list_prices(s.get(field)):
+					self.warn(
+						area,
+						_("{0} orders: price list {1} has no prices yet, so every dish is sold at its price in {2}").format(
+							_(order_type, context="Resto"), s.get(field), base
+						),
+					)
 		if flt(s.delivery_fee) and not s.delivery_fee_item:
 			self.error(area, _("A delivery fee is set but the Delivery Fee Item is not"))
+		elif not s.delivery_fee_item and any(flt(z.fee) for z in s.get("delivery_zones") or []):
+			self.error(area, _("The delivery areas have fees but the Delivery Fee Item is not set"))
 		if s.delivery_fee_item and frappe.db.get_value("Item", s.delivery_fee_item, "is_stock_item"):
 			self.error(area, _("Delivery Fee Item {0} must be a non-stock item").format(s.delivery_fee_item))
 		# Recipes in grams on kilo stock: 0.5 g is 0.0005 kg, which needs 5 decimals (System Settings

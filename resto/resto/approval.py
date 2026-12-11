@@ -45,6 +45,7 @@ ACTIONS = {
 	"free_extra": "Free extra portions above the limit",
 	"item_discount": "Item discount above the limit",
 	"asset_purchase": "Asset or equipment purchase",
+	"delivery_fee": "Delivery fee changed",
 }
 
 
@@ -169,6 +170,11 @@ def pin_required():
 def pin_needed():
 	"""The session user would be asked for a manager's PIN: the setting is on and they are no manager."""
 	return pin_required() and not has_role()
+
+
+def record(action, reference, amount=0, details=None):
+	"""Log an action the user may do with no approval, for the owner's review after the fact."""
+	_log(_(ACTIONS[action]), reference, amount, frappe.session.user, "Approved", " · ".join(filter(None, [_("No approval needed (Resto Settings)"), details])))
 
 
 def approve(action, reference, amount=0, approver=None, pin=None, details=None):

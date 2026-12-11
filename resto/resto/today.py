@@ -208,6 +208,7 @@ def controls(dates):
 	out = {}
 	for key, kind, value in (
 		("voided", "Voided Items", lambda data: sum(flt(d.get("amount")) for d in data)),
+		("delivery_fees", "Delivery Fees", lambda data: sum(flt(d.get("less_by")) for d in data)),
 		("cancelled_orders", "Cancelled Orders", len),
 		("cancelled_bills", "Cancelled Invoices", len),
 	):

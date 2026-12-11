@@ -77,6 +77,7 @@ def sync_offline_order(
 	customer_name=None,
 	phone=None,
 	address=None,
+	delivery_zone=None,
 	new_customer=0,
 	made_at=None,
 	device=None,
@@ -99,7 +100,7 @@ def sync_offline_order(
 		return _answer(done, view)
 	if not full_offline_on():
 		frappe.throw(_("Full Offline Mode is off in Resto Settings: this order was not saved"))
-	from resto.resto import shift
+	from resto.resto import delivery, shift
 	from resto.resto.floor import _customer_details, _free_paid_tables
 
 	opened = _made_at(made_at)
@@ -163,6 +164,10 @@ def sync_offline_order(
 		order_type = "Takeaway"
 		notes.append(_("Saved as a takeaway order, with no table"))
 
+	if delivery_zone and not any(z["zone"] == delivery_zone for z in delivery.zones()):
+		notes.append(_("The delivery area {0} is not on the list any more: the order has the default fee").format(delivery_zone))
+		delivery_zone = None
+
 	doc = frappe.new_doc("Resto Order")
 	doc.update(
 		{
@@ -173,6 +178,7 @@ def sync_offline_order(
 			"customer_name": customer_name,
 			"phone": phone,
 			"address": address,
+			"delivery_zone": delivery_zone or None,
 			"delivery_status": "Pending" if order_type == "Delivery" else None,
 		}
 	)

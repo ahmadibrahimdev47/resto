@@ -1977,7 +1977,23 @@ class RestoFloor {
 		return [
 			{ fieldname: "customer_box", fieldtype: "HTML" },
 			{ fieldname: "address", fieldtype: "Small Text", label: __("Address"), default: o.address || "", hidden: with_address ? 0 : 1 },
+			...(with_address ? this.zone_fields(o) : []),
 		];
+	}
+
+	// The delivery areas with their fees (D-365), when Resto Settings lists any.
+	zone_fields(o) {
+		const zones = this.floor.delivery_zones || [];
+		if (!zones.length) return [];
+		const options = [{ value: "", label: "" }, ...zones.map((z) => ({ value: z.zone, label: `${z.zone} · ${money(z.fee)}` }))];
+		// An area taken off the list stays on the orders that have it.
+		if (o.delivery_zone && !zones.some((z) => z.zone === o.delivery_zone)) options.push({ value: o.delivery_zone, label: o.delivery_zone });
+		return [{ fieldname: "delivery_zone", fieldtype: "Select", label: __("Delivery Area"), options, default: o.delivery_zone || "" }];
+	}
+
+	usual_fee(zone) {
+		const z = (this.floor.delivery_zones || []).find((x) => x.zone === zone);
+		return flt(z ? z.fee : this.floor.delivery_fee);
 	}
 
 	bind_customer(d, o, start_adding) {
@@ -2065,6 +2081,8 @@ class RestoFloor {
 			st.searched = false;
 			$q.val("");
 			if (!d.fields_dict.address.df.hidden && !d.get_value("address") && c.resto_address) await d.set_value("address", c.resto_address);
+			const area = d.fields_dict.delivery_zone;
+			if (area && !d.get_value("delivery_zone") && (this.floor.delivery_zones || []).some((z) => z.zone === c.resto_delivery_zone)) await d.set_value("delivery_zone", c.resto_delivery_zone);
 			draw();
 		};
 		st.pick = pick;
@@ -2227,7 +2245,7 @@ class RestoFloor {
 				} catch (err) {
 					if (!(err && err.network && this.can_go_offline())) throw err;
 					d.hide();
-					return this.new_temp({ order_type, customer_name: values.customer_name, phone: values.phone, address: values.address, new_customer: values.new_customer });
+					return this.new_temp({ order_type, customer_name: values.customer_name, phone: values.phone, address: values.address, delivery_zone: values.delivery_zone, new_customer: values.new_customer });
 				}
 				d.hide();
 				this.load_order(name);
@@ -2773,6 +2791,7 @@ class RestoFloor {
 				${s.cash_in_count ? metric(__("Cash In to the Drawer"), "+" + money(s.cash_in_total), __("{0} times · advances paid back, change and the like, not sales", [s.cash_in_count])) : ""}
 				${s.drops_count ? metric(__("Cash Drops to the Main Safe"), "-" + money(s.drops_total), __("{0} drops · moved to the safe, not spent", [s.drops_count])) : ""}
 				${s.expenses_count || s.purchases_count || s.advances_count || s.cash_in_count || s.drops_count ? metric(__("Net In for the Shift"), money(s.net_cash), net_caption(s)) : ""}
+				${s.delivery_fees_count ? metric(__("Delivery Fees Changed"), money(s.delivery_fees_off), __("{0} orders · less than the areas' fees", [s.delivery_fees_count])) : ""}
 				${s.staff_meals_count ? metric(__("Staff Meals"), money(s.staff_meals_cost), __("{0} meals · at stock cost, not cash", [s.staff_meals_count])) : ""}
 			</div>`);
 			const inv = (r.invoices || [])
@@ -2788,6 +2807,13 @@ class RestoFloor {
 						<table class="table table-condensed"><tr><th>${__("Posting Date")}</th><th>${__("Invoice")}</th><th>${__("Customer")}</th><th>${__("Type")}</th><th class="rf-amt">${__("Amount")}</th><th></th></tr>${inv}</table></details>`
 					: `<p class="text-muted">${__("No Sales During This Shift")}</p>`
 			);
+			if ((r.delivery_fees || []).length) {
+				parts.push(`<details><summary><b>${__("Delivery Fees Changed")}</b></summary><table class="table table-condensed">
+					<tr><th>${__("Order", null, "Resto")}</th><th>${__("Delivery Area")}</th><th class="rf-amt">${__("Usual Delivery Fee")}</th><th class="rf-amt">${__("Delivery Fee")}</th><th>${__("Changed By")}</th></tr>
+					${r.delivery_fees
+						.map((f) => `<tr><td>${esc(f.order_no || f.name)}</td><td>${esc(f.delivery_zone || "")}</td><td class="rf-amt">${money(f.usual_delivery_fee)}</td><td class="rf-amt">${flt(f.delivery_fee) ? money(f.delivery_fee) : __("Waived")}</td><td>${esc(f.delivery_fee_by)}</td></tr>`)
+						.join("")}</table></details>`);
+			}
 			if ((r.expenses || []).length) {
 				parts.push(`<details><summary><b>${__("Drawer Running Expenses")}</b></summary><table class="table table-condensed">
 					${r.expenses.map((e) => `<tr><td>${esc(e.expense_account)}</td><td>${esc(e.remarks || "")}</td><td class="rf-amt">${money(e.amount)}</td></tr>`).join("")}</table></details>`);
@@ -3482,6 +3508,7 @@ class RestoFloor {
 		const sub = [o.temp ? __("Saved on the server once the connection is back", null, "Resto Offline") : esc(o.name)];
 		// The number its papers printed with no connection carry (D-362).
 		if (o.offline_no && !o.temp) sub.push(__("its temporary number was {0}", [esc(o.offline_no)], "Resto Offline"));
+		if (o.order_type === "Delivery" && o.delivery_zone) sub.push(esc(o.delivery_zone));
 		if (o.order_type === "Dine In") sub.push(__("{0} guests", [o.guests]));
 		if (o.opened_at) sub.push(__("for {0}", [dur(minutes_since(o.opened_at))]));
 		const state = this.order_state(o);
@@ -3940,12 +3967,12 @@ class RestoFloor {
 				{ fieldname: "why", fieldtype: "HTML", options: `<p class="text-muted">${__("No connection to the server: the order takes a temporary number and is saved by itself once the server answers. A phone typed here links its customer then.", null, "Resto Offline")}</p>` },
 				{ fieldname: "customer_name", fieldtype: "Data", label: __("Customer Name") },
 				{ fieldname: "phone", fieldtype: "Data", label: __("Phone"), options: "Phone" },
-				...(delivery ? [{ fieldname: "address", fieldtype: "Small Text", label: __("Address") }] : []),
+				...(delivery ? [{ fieldname: "address", fieldtype: "Small Text", label: __("Address") }, ...this.zone_fields({})] : []),
 			],
 			primary_action_label: __("Start", null, "Resto"),
 			primary_action: (v) => {
 				d.hide();
-				this.new_temp({ order_type, customer_name: (v.customer_name || "").trim(), phone: (v.phone || "").trim(), address: (v.address || "").trim(), new_customer: v.phone ? 1 : 0 });
+				this.new_temp({ order_type, customer_name: (v.customer_name || "").trim(), phone: (v.phone || "").trim(), address: (v.address || "").trim(), delivery_zone: v.delivery_zone || "", new_customer: v.phone ? 1 : 0 });
 			},
 		});
 		d.show();
@@ -3967,13 +3994,14 @@ class RestoFloor {
 			customer_name: v.customer_name || "",
 			phone: v.phone || "",
 			address: v.address || "",
+			delivery_zone: v.delivery_zone || "",
 			opened_at: frappe.datetime.now_datetime(),
 			items: [],
 			net_total: 0,
 			discount_amount: 0,
 			discount_percentage: 0,
 			service_charge_percent: flt((f.service_percent || {})[v.order_type]),
-			delivery_fee: v.order_type === "Delivery" ? flt(f.delivery_fee) : 0,
+			delivery_fee: v.order_type === "Delivery" ? this.usual_fee(v.delivery_zone) : 0,
 			send_rounds: 0,
 			invoiced_total: 0,
 			invoices: [],
@@ -3993,6 +4021,7 @@ class RestoFloor {
 				customer_name: o.customer_name,
 				phone: o.phone,
 				address: o.address,
+				delivery_zone: o.delivery_zone,
 				new_customer: cint(v.new_customer),
 				made_at: o.opened_at,
 				device: device_mark(),
@@ -6058,15 +6087,29 @@ class RestoFloor {
 
 	delivery() {
 		const o = this.order;
-		frappe.prompt(
+		const d = frappe.prompt(
 			[
 				{ fieldname: "delivery_status", fieldtype: "Select", label: __("Delivery Status"), options: ["Pending", "Out for Delivery", "Delivered"].map((s) => ({ value: s, label: __(s, null, "Resto") })), default: o.delivery_status || "Pending" },
 				{ fieldname: "driver", fieldtype: "Link", options: "Employee", label: __("Driver", null, "Resto"), default: o.driver },
+				...this.zone_fields(o),
 				{ fieldname: "delivery_fee", fieldtype: "Currency", label: __("Delivery Fee"), default: o.delivery_fee },
 			],
-			async (v) => { await call("set_delivery", { order: o.name, ...v }, true); this.load_order(o.name); },
+			async (v) => {
+				const fee = flt(v.delivery_fee);
+				const usual = v.delivery_zone === undefined || v.delivery_zone === (o.delivery_zone || "") ? flt(o.usual_delivery_fee) : this.usual_fee(v.delivery_zone);
+				let ok = {};
+				if (this.floor.delivery_fee_approval && Math.abs(fee - usual) > 0.005 && Math.abs(fee - flt(o.delivery_fee)) > 0.005) {
+					ok = await ask_approval(this.floor, __("Delivery fee of {0} instead of {1}", [money(fee), money(usual)]));
+					if (!ok) return;
+				}
+				await call("set_delivery", { order: o.name, ...v, delivery_fee: fee, ...ok }, true);
+				this.load_order(o.name);
+			},
 			__("Delivery", null, "Resto")
 		);
+		// Another area brings its own fee; it can still be typed over.
+		const area = d.fields_dict.delivery_zone;
+		if (area) area.$input.on("change", () => d.set_value("delivery_fee", this.usual_fee(area.get_value())));
 	}
 
 	service() {

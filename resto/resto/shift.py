@@ -14,7 +14,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import approval, sources
+from resto.resto import approval, delivery, sources
 from resto.resto.utils import CASHIER, MANAGER, get_settings, has_role, publish, require_role
 
 ACCOUNTS_PRECISION = 2
@@ -114,13 +114,14 @@ def compute(shift):
 		"Sales Invoice",
 		filters={"resto_shift": shift.name, "docstatus": 1},
 		fields=[
-			"name", "posting_date", "customer", "is_return", "grand_total", "rounded_total",
+			"name", "resto_order", "posting_date", "customer", "is_return", "grand_total", "rounded_total",
 			"disable_rounded_total", "paid_amount", "change_amount", "write_off_amount", "account_for_change_amount",
 			"total_qty",
 		],
 		order_by="creation",
 	)
 	names = [i.name for i in invoices]
+	fees = delivery.changed_fees({i.resto_order for i in invoices if i.resto_order and not i.is_return})
 	pays = (
 		frappe.get_all(
 			"Sales Invoice Payment",
@@ -356,6 +357,7 @@ def compute(shift):
 			}
 			for mv in moves
 		],
+		"delivery_fees": fees,
 		"staff_meals": [{"order": m.name, "order_no": m.order_no, "staff_for": m.staff_for, "cost": flt(m.staff_cost)} for m in meals],
 		"summary": {
 			"debts_count": len(debts),
@@ -383,6 +385,9 @@ def compute(shift):
 			),
 			"tax_total": flt(sum(flt(t.amount) for t in taxes), ACCOUNTS_PRECISION),
 			"total_quantity": flt(sum(flt(i.total_qty) for i in invoices)),
+			# Delivery fees other than the area's on the shift's bills (D-365): what they came to less.
+			"delivery_fees_count": len(fees),
+			"delivery_fees_off": flt(sum(flt(f.usual_delivery_fee) - flt(f.delivery_fee) for f in fees), ACCOUNTS_PRECISION),
 			"staff_meals_count": len(meals),
 			"staff_meals_cost": flt(sum(flt(m.staff_cost) for m in meals), ACCOUNTS_PRECISION),
 		},
@@ -416,6 +421,7 @@ def _report(shift, figures):
 		"cash_moves": figures["cash_moves"],
 		"debts": figures["debts"],
 		"staff_meals": figures["staff_meals"],
+		"delivery_fees": figures["delivery_fees"],
 		"rows": figures["rows"],
 	}
 
@@ -811,7 +817,7 @@ def _over_short_entry(shift, rows):
 def shift_print_data(name):
 	"""For the shift print format (a Jinja method): the items sold and the debts collected."""
 	if not frappe.has_permission("Resto Shift", "read", name):
-		return {"items": [], "debts": [], "staff_meals": {"count": 0, "cost": 0}}
+		return {"items": [], "debts": [], "staff_meals": {"count": 0, "cost": 0}, "delivery_fees": {"count": 0, "off": 0}}
 	items = frappe.db.sql(
 		"""select sii.item_code, sii.item_name, sum(sii.stock_qty) as qty, sum(sii.base_net_amount) as amount
 		from `tabSales Invoice Item` sii join `tabSales Invoice` si on si.name = sii.parent
@@ -829,7 +835,12 @@ def shift_print_data(name):
 	from resto.resto import staff_meal
 
 	meals = staff_meal.of_shift(name)
-	return {"items": items, "debts": debts, "staff_meals": {"count": len(meals), "cost": flt(sum(flt(m.staff_cost) for m in meals), ACCOUNTS_PRECISION)}}
+	orders = frappe.get_all(
+		"Sales Invoice", filters={"resto_shift": name, "docstatus": 1, "is_return": 0, "resto_order": ("is", "set")}, pluck="resto_order"
+	)
+	fees = delivery.changed_fees(set(orders))
+	off = flt(sum(flt(f.usual_delivery_fee) - flt(f.delivery_fee) for f in fees), ACCOUNTS_PRECISION)
+	return {"delivery_fees": {"count": len(fees), "off": off}, "items": items, "debts": debts, "staff_meals": {"count": len(meals), "cost": flt(sum(flt(m.staff_cost) for m in meals), ACCOUNTS_PRECISION)}}
 
 
 # --------------------------------------------------------------------------- drawer expenses

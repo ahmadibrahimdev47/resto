@@ -297,6 +297,8 @@ class RestoToday {
 				// Looked at after the fact, above all when the PIN or the reasons are off (D-312).
 				group(__("Voids, Cancellations and Discounts", null, "Resto Today"), [
 					card("voided", __("Voided Items"), d.voided, d.voided && `${cur(d.voided.value)} · ${d.voided.count}`, d.voided && d.voided.count ? "rt-warn" : ""),
+					// Only where a fee was changed (D-365): a restaurant with no delivery never sees it.
+					d.delivery_fees && d.delivery_fees.count ? card("delivery_fees", __("Delivery Fees Changed"), d.delivery_fees, `${cur(d.delivery_fees.value)} · ${d.delivery_fees.count}`, "rt-warn") : "",
 					card("cancelled_orders", __("Cancelled Orders"), d.cancelled_orders, d.cancelled_orders && d.cancelled_orders.value, d.cancelled_orders && d.cancelled_orders.value ? "rt-warn" : ""),
 					card("cancelled_bills", __("Cancelled Invoices"), d.cancelled_bills, d.cancelled_bills && d.cancelled_bills.value, d.cancelled_bills && d.cancelled_bills.value ? "rt-alert" : ""),
 				]),

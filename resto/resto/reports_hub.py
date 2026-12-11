@@ -59,6 +59,7 @@ GROUPS = (
 			("Resto Food Cost", "What did the food cost against what it sold for?"),
 			("Resto Kitchen vs Invoices", "Was everything the kitchen made billed?"),
 			("Resto Offline Orders", "Was everything printed with no connection saved and billed?"),
+			("Resto Delivery by Area", "Which areas order delivery, and what fees do they bring?"),
 			("Resto Worker Salaries", "What was each worker paid, month by month?"),
 			("Resto Open Staff Advances", "Which workers still owe part of an advance?"),
 		),

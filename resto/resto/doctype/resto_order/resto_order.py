@@ -5,7 +5,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import pricing, set_offers, sides
+from resto.resto import delivery, pricing, set_offers, sides
 from resto.resto.utils import CASHIER, MANAGER, WAITER, get_settings, has_role
 
 ACTIVE = ("Open", "Bill Requested")
@@ -16,6 +16,8 @@ VOID = "Void"
 # Fields of a line that cannot change once it went to the kitchen (void and re-add instead).
 LOCKED_LINE_FIELDS = ("item_code", "qty", "rate", "modifiers_amount", "modifiers", "sides", "sides_amount")
 SERVER_HEADER_FIELDS = (
+	"usual_delivery_fee",
+	"delivery_fee_by",
 	"status",
 	"opened_at",
 	"closed_at",
@@ -79,8 +81,6 @@ class RestoOrder(Document):
 		if cint(self.staff_meal):
 			# Never billed: no service charge, delivery fee or packaging (D-231).
 			self.service_charge_percent = 0
-		if self.order_type == "Delivery" and not self.delivery_fee:
-			self.delivery_fee = flt(settings.delivery_fee)
 		if not self.waiter:
 			self.waiter = frappe.session.user
 		# Its number in the business day (D-221), the big number on every paper of the order.
@@ -115,12 +115,6 @@ class RestoOrder(Document):
 			and not has_role()
 		):
 			frappe.throw(_("Only a Resto Manager can change the service charge"), frappe.PermissionError)
-		if (
-			self.before_doc
-			and flt(self.before_doc.delivery_fee) != flt(self.delivery_fee)
-			and not has_role(CASHIER)
-		):
-			frappe.throw(_("Only a cashier can change the delivery fee"), frappe.PermissionError)
 		self.reopen_changed_bill()
 		self.close_when_all_billed()
 		self.set_title()
@@ -252,10 +246,7 @@ class RestoOrder(Document):
 		else:
 			self.resto_table = None
 			self.hall = None
-		if self.order_type != "Delivery":
-			self.delivery_fee = 0
-		if flt(self.delivery_fee) < 0:
-			frappe.throw(_("Delivery fee cannot be negative"))
+		delivery.check(self)  # the area, its fee, and a fee changed from it (D-365)
 		if self.order_type == "Delivery" and flt(self.delivery_fee) and not get_settings().delivery_fee_item:
 			frappe.throw(_("Set the Delivery Fee Item in Resto Settings first"))
 
@@ -461,6 +452,7 @@ class RestoOrder(Document):
 
 		if self.has_value_changed("status"):
 			self.close_kitchen_tickets()
+		delivery.remember(self)
 		publish("order", order=self.name, table=self.resto_table, status=self.status)
 
 

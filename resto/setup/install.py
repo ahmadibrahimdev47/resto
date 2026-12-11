@@ -150,7 +150,15 @@ CUSTOMER_FIELDS = {
 			"label": "Delivery Address",
 			"insert_after": "customer_primary_address",
 			"translatable": 0,
-		}
+		},
+		# The area of their last delivery (D-365), for the next order's fee.
+		{
+			"fieldname": "resto_delivery_zone",
+			"fieldtype": "Data",
+			"label": "Delivery Area",
+			"insert_after": "resto_address",
+			"translatable": 0,
+		},
 	]
 }
 

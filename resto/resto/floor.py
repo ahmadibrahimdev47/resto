@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, nowdate
 
-from resto.resto import approval, billing, combos, kitchen, offers, packaging, pricing, printing, shift, sides, sold_out
+from resto.resto import approval, billing, combos, delivery, kitchen, offers, packaging, pricing, printing, shift, sides, sold_out
 from resto.resto.doctype.resto_modifier_group.resto_modifier_group import groups_for_item
 from resto.resto.doctype.resto_order.resto_order import ACTIVE, default_service_percent, discount_limit
 from resto.resto.utils import (
@@ -242,6 +242,9 @@ def get_floor():
 			t: default_service_percent(settings, t) for t in ("Dine In", "Takeaway", "Delivery")
 		},
 		"delivery_fee": flt(settings.delivery_fee),
+		# The areas with their fees (D-365), and whether another fee needs a manager's PIN.
+		"delivery_zones": delivery.zones(settings),
+		"delivery_fee_approval": int(bool(cint(settings.get("delivery_fee_approval")) and approval.pin_needed())),
 		# Consumables the cashier may add to an order of the types ticked on them (D-217, D-224).
 		"packaging_addable": packaging.addable(),
 		"shift": shift.status() if has_role(CASHIER) else None,
@@ -579,7 +582,7 @@ def search_customers(txt=""):
 		return []
 	where, like = match
 	return frappe.db.sql(
-		f"""select c.name, c.customer_name, c.mobile_no, c.resto_address
+		f"""select c.name, c.customer_name, c.mobile_no, c.resto_address, c.resto_delivery_zone
 		from `tabCustomer` c
 		where c.disabled = 0 and ({where})
 		order by c.modified desc
@@ -694,7 +697,7 @@ def _customer_details(customer, customer_name, phone, address, new_customer, ord
 
 def _customer_row(name):
 	return frappe.db.get_value(
-		"Customer", name, ["name", "customer_name", "mobile_no", "resto_address"], as_dict=True
+		"Customer", name, ["name", "customer_name", "mobile_no", "resto_address", "resto_delivery_zone"], as_dict=True
 	)
 
 
@@ -731,7 +734,8 @@ def register_order_customer(order, customer_name=None, phone=None, address=None)
 
 @frappe.whitelist(methods=["POST"])
 def create_order(
-	order_type="Dine In", table=None, guests=1, customer=None, customer_name=None, phone=None, address=None, new_customer=0
+	order_type="Dine In", table=None, guests=1, customer=None, customer_name=None, phone=None, address=None, new_customer=0,
+	delivery_zone=None,
 ):
 	require_role(WAITER, CASHIER)
 	shift.require_ordering()
@@ -748,6 +752,7 @@ def create_order(
 			"customer_name": customer_name,
 			"phone": phone,
 			"address": address,
+			"delivery_zone": delivery_zone or None,
 			"delivery_status": "Pending" if order_type == "Delivery" else None,
 		}
 	)
@@ -761,7 +766,8 @@ def create_order(
 
 @frappe.whitelist(methods=["POST"])
 def update_order_info(
-	order, guests=None, customer=None, customer_name=None, phone=None, address=None, notes=None, new_customer=0
+	order, guests=None, customer=None, customer_name=None, phone=None, address=None, notes=None, new_customer=0,
+	delivery_zone=None,
 ):
 	require_role(WAITER, CASHIER, HOST)
 	doc = _get_order(order)
@@ -776,6 +782,7 @@ def update_order_info(
 		("phone", phone),
 		("address", address),
 		("notes", notes),
+		("delivery_zone", delivery_zone),
 	):
 		if value is not None:
 			doc.set(field, value or None)
@@ -1632,7 +1639,9 @@ def set_service_charge(order, percent):
 
 
 @frappe.whitelist(methods=["POST"])
-def set_delivery(order, delivery_status=None, driver=None, delivery_fee=None):
+def set_delivery(order, delivery_status=None, driver=None, delivery_fee=None, delivery_zone=None, approver=None, pin=None):
+	"""delivery_zone: the order's area, which brings its fee; delivery_fee: the fee typed, kept even
+	when the area changed with it (D-365). approver and pin: a manager's, where a fee needs one."""
 	require_role(CASHIER)
 	doc = _get_order(order, statuses=None)
 	if doc.order_type != "Delivery":
@@ -1641,10 +1650,12 @@ def set_delivery(order, delivery_status=None, driver=None, delivery_fee=None):
 		doc.delivery_status = delivery_status
 	if driver is not None:
 		doc.driver = driver or None
-	if delivery_fee is not None:
-		if any(not d.cancelled for d in doc.invoices):
-			frappe.throw(_("The delivery fee is already billed"))
+	if delivery_zone is not None:
+		doc.delivery_zone = delivery_zone or None
+	if delivery_fee not in (None, ""):
 		doc.delivery_fee = flt(delivery_fee)
+		doc.flags.resto_fee_typed = True
+	doc.flags.resto_approval = {"approver": approver, "pin": pin} if approver else None
 	doc.flags.resto_allow_closed = True
 	return _save(doc).name
 

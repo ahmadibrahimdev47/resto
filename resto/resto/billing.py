@@ -220,7 +220,7 @@ def build_invoice(order, lines=None, customer=None):
 	if delivery_fee:
 		if not settings.delivery_fee_item:
 			frappe.throw(_("Set the Delivery Fee Item in Resto Settings first"))
-		_append_item(si, settings.delivery_fee_item, 1, delivery_fee, _("Delivery Fee"))
+		_append_item(si, settings.delivery_fee_item, 1, delivery_fee, " - ".join(filter(None, [_("Delivery Fee"), order.get("delivery_zone")])))
 		prices.append((delivery_fee, 0, None))
 
 	# Packaging and automatic consumables (D-217, D-224): stock lines at no price, so the bill's
