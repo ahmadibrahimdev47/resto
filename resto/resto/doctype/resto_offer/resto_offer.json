@@ -1,0 +1,267 @@
+{
+ "actions": [],
+ "allow_rename": 1,
+ "autoname": "field:offer_name",
+ "creation": "2026-12-11 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+ "title_field": "offer_name",
+ "show_title_field_in_link": 0,
+ "field_order": [
+  "offer_name",
+  "enabled",
+  "column_break_top",
+  "discount_type",
+  "discount_percentage",
+  "offer_price",
+  "applies_section",
+  "items",
+  "when_section",
+  "valid_from",
+  "valid_upto",
+  "column_break_when",
+  "from_time",
+  "to_time",
+  "days_section",
+  "monday",
+  "tuesday",
+  "wednesday",
+  "thursday",
+  "column_break_days",
+  "friday",
+  "saturday",
+  "sunday",
+  "types_section",
+  "dine_in",
+  "takeaway",
+  "delivery",
+  "notes"
+ ],
+ "fields": [
+  {
+   "fieldname": "offer_name",
+   "fieldtype": "Data",
+   "label": "Offer Name",
+   "reqd": 1,
+   "unique": 1,
+   "in_list_view": 1,
+   "bold": 1,
+   "description": "Shown to the cashier on the dish and on the bill."
+  },
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "1",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "column_break_top",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "discount_type",
+   "fieldtype": "Select",
+   "label": "Discount Type",
+   "options": "Percentage\nOffer Price",
+   "default": "Percentage",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "discount_percentage",
+   "fieldtype": "Percent",
+   "label": "Discount %",
+   "depends_on": "eval:doc.discount_type=='Percentage'",
+   "mandatory_depends_on": "eval:doc.discount_type=='Percentage'",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "offer_price",
+   "fieldtype": "Currency",
+   "label": "Offer Price",
+   "depends_on": "eval:doc.discount_type=='Offer Price'",
+   "mandatory_depends_on": "eval:doc.discount_type=='Offer Price'",
+   "description": "The price of one dish during the offer; its priced options get the same % off. A dish already at this price or less is not changed."
+  },
+  {
+   "fieldname": "applies_section",
+   "fieldtype": "Section Break",
+   "label": "Dishes"
+  },
+  {
+   "fieldname": "items",
+   "fieldtype": "Table",
+   "label": "Dishes or Menu Groups",
+   "options": "Resto Offer Item",
+   "reqd": 1,
+   "description": "A dish, or a menu group for every dish in it (and in the groups under it)."
+  },
+  {
+   "fieldname": "when_section",
+   "fieldtype": "Section Break",
+   "label": "When"
+  },
+  {
+   "fieldname": "valid_from",
+   "fieldtype": "Date",
+   "label": "From Date"
+  },
+  {
+   "fieldname": "valid_upto",
+   "fieldtype": "Date",
+   "label": "To Date",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "column_break_when",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "from_time",
+   "fieldtype": "Time",
+   "label": "From Time",
+   "description": "With a time, it is a time offer (happy hour): only between these hours. A To Time earlier than the From Time runs past midnight."
+  },
+  {
+   "fieldname": "to_time",
+   "fieldtype": "Time",
+   "label": "To Time"
+  },
+  {
+   "fieldname": "days_section",
+   "fieldtype": "Section Break",
+   "label": "Days of the Week",
+   "description": "None ticked: every day. Ticked: a time offer on those days only."
+  },
+  {
+   "fieldname": "monday",
+   "fieldtype": "Check",
+   "label": "Monday"
+  },
+  {
+   "fieldname": "tuesday",
+   "fieldtype": "Check",
+   "label": "Tuesday"
+  },
+  {
+   "fieldname": "wednesday",
+   "fieldtype": "Check",
+   "label": "Wednesday"
+  },
+  {
+   "fieldname": "thursday",
+   "fieldtype": "Check",
+   "label": "Thursday"
+  },
+  {
+   "fieldname": "column_break_days",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "friday",
+   "fieldtype": "Check",
+   "label": "Friday"
+  },
+  {
+   "fieldname": "saturday",
+   "fieldtype": "Check",
+   "label": "Saturday"
+  },
+  {
+   "fieldname": "sunday",
+   "fieldtype": "Check",
+   "label": "Sunday"
+  },
+  {
+   "fieldname": "types_section",
+   "fieldtype": "Section Break",
+   "label": "Order Types"
+  },
+  {
+   "fieldname": "dine_in",
+   "fieldtype": "Check",
+   "label": "Dine In",
+   "default": "1"
+  },
+  {
+   "fieldname": "takeaway",
+   "fieldtype": "Check",
+   "label": "Takeaway",
+   "default": "1"
+  },
+  {
+   "fieldname": "delivery",
+   "fieldtype": "Check",
+   "label": "Delivery",
+   "default": "1"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Small Text",
+   "label": "Notes"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "is_submittable": 0,
+ "istable": 0,
+ "links": [],
+ "modified": "2026-12-11 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Resto",
+ "name": "Resto Offer",
+ "naming_rule": "By fieldname",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "print": 1,
+   "export": 1,
+   "report": 1,
+   "share": 1,
+   "email": 1
+  },
+  {
+   "role": "Resto Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "print": 1,
+   "export": 1,
+   "report": 1,
+   "share": 1,
+   "email": 1
+  },
+  {
+   "role": "Resto Cashier",
+   "select": 1,
+   "read": 0,
+   "export": 0
+  },
+  {
+   "role": "Resto Waiter",
+   "select": 1,
+   "read": 0,
+   "export": 0
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  }
+ ],
+ "quick_entry": 0,
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

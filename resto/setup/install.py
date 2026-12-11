@@ -324,6 +324,16 @@ SALES_INVOICE_FIELDS = {
 			"read_only": 1,
 			"print_hide": 1,
 		},
+		# The offer that gave the row its discount (D-361), for «العروض والخصومات».
+		{
+			"fieldname": "resto_offer",
+			"fieldtype": "Link",
+			"options": "Resto Offer",
+			"label": "Offer",
+			"insert_after": "resto_discount_by",
+			"read_only": 1,
+			"print_hide": 1,
+		},
 	],
 }
 

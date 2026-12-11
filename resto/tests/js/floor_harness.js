@@ -94,8 +94,8 @@ function load(server, printer = () => true) {
 		},
 	};
 	vm.createContext(ctx);
-	vm.runInContext(`${SOURCE}\nthis.__t = { RestoFloor, outbox, set_outbox, round_money, sys_round };`, ctx);
-	const { RestoFloor, outbox, set_outbox, round_money, sys_round } = ctx.__t;
+	vm.runInContext(`${SOURCE}\nthis.__t = { RestoFloor, outbox, set_outbox, round_money, sys_round, best_offer };`, ctx);
+	const { RestoFloor, outbox, set_outbox, round_money, sys_round, best_offer } = ctx.__t;
 	const floor = Object.create(RestoFloor.prototype);
 	Object.assign(floor, { page: { body: {} }, wrapper: {}, order: null, floor: null, offline: false, _gen: 0, _temps: {}, _synced: {} });
 	floor.reload_lines = () => Promise.resolve();
@@ -107,7 +107,7 @@ function load(server, printer = () => true) {
 		clearTimeout(floor._tap_timer);
 		floor.drain = () => Promise.resolve();
 	};
-	return { floor, outbox, set_outbox, round_money, sys_round, seen, done };
+	return { floor, outbox, set_outbox, round_money, sys_round, best_offer, seen, done };
 }
 
 

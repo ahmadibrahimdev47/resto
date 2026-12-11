@@ -146,6 +146,7 @@ def build_invoice(order, lines=None, customer=None):
 		if off:
 			si.items[-1].resto_discount_reason = row.get("line_discount_reason")
 			si.items[-1].resto_discount_by = row.get("line_discount_by")
+			si.items[-1].resto_offer = row.get("resto_offer")  # D-361
 		prices.append((flt(row.rate), off))
 		food_total += qty * discounted(row.rate, off)
 		for mod in json.loads(row.modifiers or "[]"):
@@ -154,6 +155,7 @@ def build_invoice(order, lines=None, customer=None):
 				if off:
 					si.items[-1].resto_discount_reason = row.get("line_discount_reason")
 					si.items[-1].resto_discount_by = row.get("line_discount_by")
+					si.items[-1].resto_offer = row.get("resto_offer")
 				prices.append((flt(mod["price"]), off))
 				food_total += qty * discounted(mod["price"], off)
 		# Extra portions above the recipe's sides, as frozen when the line went to the kitchen: their

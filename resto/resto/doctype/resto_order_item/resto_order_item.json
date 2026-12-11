@@ -29,6 +29,7 @@
   "line_discount_amount",
   "line_discount_reason",
   "line_discount_by",
+  "resto_offer",
   "notes",
   "course",
   "hold",
@@ -220,6 +221,14 @@
    "depends_on": "line_discount_percentage"
   },
   {
+   "fieldname": "resto_offer",
+   "fieldtype": "Link",
+   "options": "Resto Offer",
+   "label": "Offer",
+   "read_only": 1,
+   "description": "The offer that gave this line its discount."
+  },
+  {
    "fieldname": "notes",
    "fieldtype": "Small Text",
    "label": "Kitchen Note"
@@ -298,7 +307,7 @@
  "is_submittable": 0,
  "istable": 1,
  "links": [],
- "modified": "2026-11-27 11:00:00.000000",
+ "modified": "2026-12-11 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Order Item",

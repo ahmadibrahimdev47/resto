@@ -107,6 +107,10 @@
   "cashier_discount_limit",
   "require_manager_pin",
   "require_reasons",
+  "offers_section",
+  "item_offers",
+  "column_break_offers",
+  "time_offers",
   "printing_section",
   "cashier_print_method",
   "cashier_printer",
@@ -791,6 +795,30 @@
    "label": "Reasons Required for Voids and Cancellations",
    "default": "1",
    "description": "Off: the reason is optional."
+  },
+  {
+   "fieldname": "offers_section",
+   "fieldtype": "Section Break",
+   "label": "Offers",
+   "description": "Discounts set ahead in «العروض» (Resto Offer), applied by themselves to a dish added while the offer runs. They do not count against the cashier's discount limit; a discount typed on top follows the limits above."
+  },
+  {
+   "default": "1",
+   "fieldname": "item_offers",
+   "fieldtype": "Check",
+   "label": "Item Offers",
+   "description": "Offers with no hours: a % off or an offer price on dishes or menu groups, between their dates."
+  },
+  {
+   "fieldname": "column_break_offers",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "1",
+   "fieldname": "time_offers",
+   "fieldtype": "Check",
+   "label": "Time Offers (Happy Hour)",
+   "description": "Offers with hours or days of the week: only then, with a tag on the dish."
   },
   {
    "fieldname": "printing_section",

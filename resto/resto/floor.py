@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, nowdate
 
-from resto.resto import approval, billing, kitchen, packaging, pricing, printing, shift, sides, sold_out
+from resto.resto import approval, billing, kitchen, offers, packaging, pricing, printing, shift, sides, sold_out
 from resto.resto.doctype.resto_modifier_group.resto_modifier_group import groups_for_item
 from resto.resto.doctype.resto_order.resto_order import ACTIVE, default_service_percent, discount_limit
 from resto.resto.utils import (
@@ -494,7 +494,8 @@ def menu_data():
 	for i in items:
 		i["barcodes"] = barcodes.get(i["item_code"], [])
 	groups = sorted({i["item_group"] for i in items})
-	return {"groups": groups, "items": items, "price_list": price_list}
+	# The offers running or to come (D-361): the dish's tag, and its price on the screen at once.
+	return {"groups": groups, "items": items, "price_list": price_list, "offers": offers.menu_offers()}
 
 
 @frappe.whitelist()
@@ -783,9 +784,10 @@ def update_order_info(
 	return _save(doc).name
 
 
-def _plain_unsent_line(doc, it):
+def _plain_unsent_line(doc, it, offer=None, percent=0):
 	"""An unsent line of the same dish with nothing of its own (modifiers, note, course, hold, changed
-	sides or extras), when what is added has nothing either: its quantity goes up instead."""
+	sides or extras), when what is added has nothing either: its quantity goes up instead. With an
+	offer running (D-361), only a line with the same offer."""
 	if it.get("modifiers") or (it.get("notes") or "").strip() or it.get("course") or cint(it.get("hold")):
 		return None
 	for d in doc.items:
@@ -799,18 +801,20 @@ def _plain_unsent_line(doc, it):
 			and not d.sides
 			and not d.get("sides_extras")
 			and not flt(d.billed_qty)
-			and not flt(d.get("line_discount_percentage"))  # given for its dishes, not for more (D-271)
+			# An item discount was given for its dishes, not for more (D-271); an offer's is the same for each.
+			and offers.same(d, offer, percent)
 		):
 			return d
 	return None
 
 
 @frappe.whitelist(methods=["POST"])
-def add_items(order, items, view=0, op=None, kitchen_printed=0):
+def add_items(order, items, view=0, op=None, kitchen_printed=0, made_at=None):
 	"""Add dishes; several taps come together in one call (D-210). view: return the order as the
 	floor shows it, instead of its name. op: the change's id, so a retry adds nothing (D-213).
 	kitchen_printed: these dishes were on a kitchen ticket printed without a connection (D-219): they
-	were cooked, so they are recorded even if the shift closed meanwhile."""
+	were cooked, so they are recorded even if the shift closed meanwhile. made_at: when they were
+	ordered on a device with no connection (D-360), for the offers running then (D-361)."""
 	require_role(WAITER, CASHIER)
 	doc, done = _get_order_once(order, op)
 	if done:
@@ -820,14 +824,16 @@ def add_items(order, items, view=0, op=None, kitchen_printed=0):
 		shift.require_ordering()
 		# A dish sold out today is not taken (D-326); one already cooked from a paper is recorded.
 		sold_out.check_items([it.get("item_code") for it in items])
+	at = offers.made_at(made_at)
 	for it in items:
 		qty = flt(it.get("qty") or 1)
-		same = _plain_unsent_line(doc, it)
+		offer, percent = offers.for_line(doc, it.get("item_code"), at)
+		same = _plain_unsent_line(doc, it, offer, percent)
 		if same:
 			# The same dish tapped again: one line with more dishes, not a second line.
 			same.qty = flt(same.qty) + qty
 			continue
-		doc.append(
+		row = doc.append(
 			"items",
 			{
 				"item_code": it.get("item_code"),
@@ -840,6 +846,8 @@ def add_items(order, items, view=0, op=None, kitchen_printed=0):
 				"billed_qty": 0,
 			},
 		)
+		if offer:
+			offers.set_on(row, offer, percent)
 	# More dishes: the table is no longer served and waiting to pay (D-291).
 	doc.served_marked_at = None
 	_reopen_if_billed(doc)
@@ -868,9 +876,13 @@ def update_line(order, line, qty=None, notes=None, course=None, hold=None, view=
 			return _order_view(doc) if cint(view) else doc.name
 	if qty is not None:
 		row.qty = flt(qty)
-	if flt(row.qty) > old_qty and flt(row.get("line_discount_percentage")):
+	if flt(row.qty) > old_qty and flt(row.get("line_discount_percentage")) and not (
+		row.get("resto_offer") and offers.same(row, *offers.for_line(doc, row.item_code))
+	):
 		# An item discount was given for those dishes (D-271): more of them take it off, so it is
-		# given again (and approved again above the limit) for the new count. Fewer keep it.
+		# given again (and approved again above the limit) for the new count. Fewer keep it. An
+		# offer still running (D-361) is the same for one more dish.
+		row.resto_offer = None
 		row.line_discount_percentage = 0
 		row.line_discount_reason = row.line_discount_by = None
 		doc.add_comment("Info", _("Item discount on {0} taken off").format(row.item_name))
@@ -1559,8 +1571,10 @@ def set_line_discount(order, line, percentage=0, amount=0, reason=None, approver
 	percent = min(flt(percent, 6), 100)
 	reason = (reason or "").strip()
 	by = None
+	# An offer on the line (D-361) is not the cashier's: only what is given above it counts.
+	base = flt(row.get("line_discount_percentage")) if row.get("resto_offer") else 0
 	if percent:  # with or without a reason (D-274)
-		value = flt(full * percent / 100, 2)
+		value = flt(full * max(percent - base, 0) / 100, 2)
 		allowed = flt(full * discount_limit() / 100, 2)
 		if percent > flt(row.get("line_discount_percentage")) + 1e-9 and value > allowed + 0.005:
 			by = approval.approve("item_discount", f"{doc.name}: {sides._num(row.qty)} × {row.item_name}", value, approver, pin, reason)
@@ -1571,6 +1585,7 @@ def set_line_discount(order, line, percentage=0, amount=0, reason=None, approver
 	row.line_discount_percentage = percent
 	row.line_discount_reason = reason if percent else None
 	row.line_discount_by = by
+	row.resto_offer = None  # given by hand: it replaces the offer (D-361)
 	_reopen_if_billed(doc)
 	_save(doc)
 	if not percent:

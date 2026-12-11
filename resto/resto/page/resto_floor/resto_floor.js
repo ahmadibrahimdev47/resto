@@ -415,6 +415,49 @@ const is_temp = (name) => typeof name === "string" && name.startsWith(TEMP_PREFI
 const OFFLINE_API = "resto.resto.offline.";
 const temp_label = (o) => __("Temporary {0}", [esc(o.offline_no || "")], "Resto Offline");
 
+// Offers (D-361), worked out as resto.resto.offers does: the dish's tag on the menu and its price
+// on the screen at once (the server's answer replaces it), and the bill printed with no connection.
+// days: 0 is Monday; past midnight, the hours after it belong to the day the offer started.
+const offer_runs = (o, at) => {
+	let day = new Date(at.getFullYear(), at.getMonth(), at.getDate());
+	let wd = (at.getDay() + 6) % 7;
+	if (o.from_s != null && o.to_s != null) {
+		const s = at.getHours() * 3600 + at.getMinutes() * 60 + at.getSeconds();
+		if (o.from_s < o.to_s) {
+			if (!(o.from_s <= s && s < o.to_s)) return false;
+		} else if (s < o.from_s) {
+			if (s >= o.to_s) return false;
+			wd = (wd + 6) % 7;
+			day = new Date(day.getTime() - 86400000);
+		}
+	}
+	if (o.days && o.days.length && !o.days.includes(wd)) return false;
+	const ymd = `${day.getFullYear()}-${String(day.getMonth() + 1).padStart(2, "0")}-${String(day.getDate()).padStart(2, "0")}`;
+	if (o.from_date && ymd < o.from_date) return false;
+	if (o.to_date && ymd > o.to_date) return false;
+	return true;
+};
+const offer_percent = (o, rate) => {
+	rate = flt(rate);
+	if (rate <= 0) return 0;
+	if (o.percent != null) return Math.min(flt(o.percent), 100);
+	const price = flt(o.price);
+	return price >= rate ? 0 : Math.round(((rate - price) / rate) * 100 * 1e6) / 1e6;
+};
+// {name, percent, timed} of the offer that takes most off this dish, or null.
+function best_offer(offers, item, order_type, rate, at) {
+	let found = null;
+	for (const o of offers || []) {
+		if (!(o.types || []).includes(order_type)) continue;
+		if (!(o.items || []).includes(item.item_code) && !(o.groups || []).includes(item.item_group)) continue;
+		if (!offer_runs(o, at || new Date())) continue;
+		const pct = offer_percent(o, rate);
+		if (pct > 1e-9 && (!found || pct > found.percent + 1e-9)) found = { name: o.name, percent: pct, timed: o.from_s != null || !!(o.days && o.days.length) };
+	}
+	return found;
+}
+const off_price = (price, pct) => (flt(pct) ? Math.round(flt(price) * (1 - flt(pct) / 100) * 100) / 100 : flt(price));
+
 const plain_line = (d) =>
 	d.kitchen_status === "Not Sent" &&
 	(!d.modifiers || d.modifiers === "[]") &&
@@ -3323,10 +3366,18 @@ class RestoFloor {
 		if (!this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
 		const o = this.order;
 		const rate = flt(this.menu_rate(item));
-		const same = o.items.find((d) => d.item_code === item.item_code && plain_line(d));
+		// An offer running now (D-361): on the line at once, as the server will put it.
+		const offer = this.offer_now(item);
+		const each = off_price(rate, offer ? offer.percent : 0);
+		const same = o.items.find(
+			(d) =>
+				d.item_code === item.item_code &&
+				plain_line(d) &&
+				(offer ? d.resto_offer === offer.name : !d.resto_offer && !flt(d.line_discount_percentage))
+		);
 		if (same) {
 			same.qty = flt(same.qty) + 1;
-			same.amount = flt(same.amount) + rate;
+			same.amount = flt(same.amount) + each;
 		} else {
 			o.items.push({
 				name: `__new_${frappe.utils.get_random(8)}`,
@@ -3334,13 +3385,15 @@ class RestoFloor {
 				item_name: item.item_name,
 				qty: 1,
 				rate,
-				amount: rate,
+				amount: each,
 				kitchen_status: "Not Sent",
 				modifiers: "[]",
+				line_discount_percentage: offer ? offer.percent : 0,
+				resto_offer: offer ? offer.name : null,
 				_pending: 1,
 			});
 		}
-		o.net_total = flt(o.net_total) + rate;
+		o.net_total = flt(o.net_total) + each;
 		this._gen++;
 		this._show_code = item.item_code;
 		if (this._tap_order && this._tap_order !== o.name) this.flush_taps();
@@ -3416,7 +3469,9 @@ class RestoFloor {
 					let view = null;
 					this._sending_op = job.op;
 					try {
-						view = await call(job.method, { ...job.args, view: 1, op: job.op }, false, 20000);
+						// Dishes added with no connection: the offers running when they were ordered (D-361).
+						const when = job.at_dt && job.method === "add_items" ? { made_at: job.at_dt } : {};
+						view = await call(job.method, { ...job.args, view: 1, op: job.op, ...when }, false, 20000);
 					} catch (e) {
 						if (e && e.network) {
 							// The server answered without refusing (busy or failing: 5xx, 429, 408):
@@ -4182,7 +4237,7 @@ class RestoFloor {
 					<span class="rf-bdg" style="display:none"></span>
 					${i.image ? `<img src="${esc(i.image)}" loading="lazy" alt="">` : `<span class="rf-ph ${shade(i.item_group)}">${esc((i.item_name || "?").trim().charAt(0))}</span>`}
 					<span class="rf-iname">${esc(i.item_name)}</span>
-					<span class="rf-irate">${money(this.menu_rate(i))}${i.has_modifiers ? " ✱" : ""}</span></button>`
+					<span class="rf-irate ${this.offer_now(i) ? "rf-was" : ""}">${money(this.menu_rate(i))}${i.has_modifiers ? " ✱" : ""}</span>${this.offer_tag(i)}</button>`
 				)
 				.join("") || `<p class="rf-empty">${__("No items. Check prices in the price list {0}.", [esc(this.menu.price_list)])}</p>`
 		);
@@ -4198,6 +4253,21 @@ class RestoFloor {
 	menu_rate(i) {
 		const own = i.rates && this.order ? i.rates[this.order.order_type] : undefined;
 		return own != null ? own : i.rate;
+	}
+
+	// The offer on this dish for the open order now (D-361), or null; none on a staff meal.
+	offer_now(i) {
+		const o = this.order;
+		if (!o || o.staff_meal || !this.menu) return null;
+		return best_offer(this.menu.offers, i, o.order_type, this.menu_rate(i));
+	}
+
+	offer_tag(i) {
+		const off = this.offer_now(i);
+		if (!off) return "";
+		const price = off_price(this.menu_rate(i), off.percent);
+		const what = off.timed ? __("Happy Hour", null, "Resto Offer") : __("Offer", null, "Resto Offer");
+		return `<span class="rf-otag ${off.timed ? "timed" : ""}" title="${esc(off.name)}">${what} · ${money(price)}</span>`;
 	}
 
 	menu_matches(txt) {
@@ -4340,7 +4410,13 @@ class RestoFloor {
 				d.course ? esc(__(d.course)) : "",
 				d.hold && !sent ? __("Held") : "",
 				flt(d.billed_qty) ? __("Billed {0}", [fmt_qty(d.billed_qty)]) : "",
-				flt(d.line_discount_percentage) >= 100 ? `<span class="rf-ok">${__("Free of charge")}</span>` : flt(d.line_discount_percentage) ? `<span class="rf-ok">${__("Discount {0}%", [flt(d.line_discount_percentage, 2)])}</span>` : "",
+				d.resto_offer
+					? `<span class="rf-ok rf-oline">${__("Offer: {0}", [esc(d.resto_offer)], "Resto Offer")}</span>`
+					: flt(d.line_discount_percentage) >= 100
+					? `<span class="rf-ok">${__("Free of charge")}</span>`
+					: flt(d.line_discount_percentage)
+					? `<span class="rf-ok">${__("Discount {0}%", [flt(d.line_discount_percentage, 2)])}</span>`
+					: "",
 				d.notes ? `✎ ${esc(d.notes)}` : "",
 			].filter(Boolean);
 			const slug = (d.kitchen_status || "").replace(/ /g, "");
@@ -4522,9 +4598,10 @@ class RestoFloor {
 		if (rest) this.unqueue(this.order.name, line.item_code, rest);
 		this._gen++;
 		const o = this.order;
+		const each = off_price(line.rate, line.line_discount_percentage);
 		line.qty = flt(line.qty) - n;
-		line.amount = flt(line.amount) - n * flt(line.rate);
-		o.net_total = flt(o.net_total) - n * flt(line.rate);
+		line.amount = flt(line.amount) - n * each;
+		o.net_total = flt(o.net_total) - n * each;
 		if (line.qty <= 0) o.items = o.items.filter((d) => d !== line);
 		if (o.temp) this.save_temps();
 		this.render_lines();
@@ -4596,7 +4673,9 @@ class RestoFloor {
 		// An amount typed wins over the % already shown (the line's current discount).
 		const percent = full && flt(v.amount) ? (flt(v.amount) / full) * 100 : flt(v.percentage);
 		let ok = {};
-		if (percent > flt(line.line_discount_percentage) + 1e-6 && percent > flt(this.floor.discount_limit) + 1e-6) {
+		// An offer on the line (D-361) is not the cashier's: only what is given above it counts.
+		const base = line.resto_offer ? flt(line.line_discount_percentage) : 0;
+		if (percent > flt(line.line_discount_percentage) + 1e-6 && percent - base > flt(this.floor.discount_limit) + 1e-6) {
 			ok = await ask_approval(this.floor, __("Item discount of {0}% on {1}", [flt(percent, 2), line.item_name]));
 			if (!ok) return;
 		}
@@ -6384,6 +6463,9 @@ class RestoFloor {
 		@keyframes rf-spin { to { transform:rotate(360deg); } }
 		.rf-busy svg { animation:rf-spin 1s linear infinite; }
 		.rf-card-busy { position:relative; pointer-events:none; cursor:progress; }
+		.rf-otag { display:block; margin-top:2px; font-size:12px; font-weight:700; color:var(--rs-ready-ink); background:var(--rs-ready-soft); border-radius:var(--rs-radius-pill); padding:1px 8px; }
+		.rf-otag.timed { color:var(--rs-saffron-ink); background:var(--rs-saffron-soft); }
+		.rf-irate.rf-was { text-decoration:line-through; opacity:.6; }
 		.rf-temp { background:var(--rs-held-soft); color:var(--rs-held-ink); border:1px dashed var(--rs-held); }
 		.rf-offline.rf-offline-full { background:var(--rs-danger-soft); color:var(--rs-danger-ink); font-weight:700; }
 		.rf-offrev ul { padding-inline-start:18px; } .rf-offrow { margin-bottom:8px; } .rf-offrow .btn { margin-top:4px; }

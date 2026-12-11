@@ -49,7 +49,7 @@ SERVER_HEADER_FIELDS = (
 # Changes that make a printed bill wrong.
 BILL_FIELDS = ("discount_amount", "service_charge_percent", "delivery_fee", "customer", "net_total")
 BILL_LINE_FIELDS = ("qty", "rate", "modifiers_amount", "sides_amount", "kitchen_status", "billed_qty", "line_discount_percentage")
-SERVER_LINE_FIELDS = ("kitchen_status", "station", "ticket", "sent_at", "billed_qty", "void_reason", "voided_by", "sides", "sides_text", "sides_qty", "sides_extras", "sides_amount", "void_waste", "sides_free", "sides_free_by", "sides_free_value", "line_discount_percentage", "line_discount_amount", "line_discount_reason", "line_discount_by")
+SERVER_LINE_FIELDS = ("kitchen_status", "station", "ticket", "sent_at", "billed_qty", "void_reason", "voided_by", "sides", "sides_text", "sides_qty", "sides_extras", "sides_amount", "void_waste", "sides_free", "sides_free_by", "sides_free_value", "line_discount_percentage", "line_discount_amount", "line_discount_reason", "line_discount_by", "resto_offer")
 
 
 class RestoOrder(Document):
@@ -222,6 +222,15 @@ class RestoOrder(Document):
 		if not self.price_list:
 			frappe.throw(_("Set a POS Profile or a Selling Price List in Resto Settings first"))
 
+	def reprice_offer(self, row):
+		"""The order's type changed (its prices with it): an offer on a line is worked out again for
+		the new type and price (D-361)."""
+		if not row.get("resto_offer") or flt(row.billed_qty):
+			return
+		from resto.resto import offers
+
+		offers.set_on(row, *offers.for_line(self, row.item_code))
+
 	def line_rate(self, item_code):
 		return pricing.order_rate(item_code, self.price_list, self.flags.resto_base_price_list)
 
@@ -327,6 +336,7 @@ class RestoOrder(Document):
 						)
 				if reprice and row.kitchen_status != VOID:
 					row.rate = self.line_rate(row.item_code)
+					self.reprice_offer(row)
 				continue
 
 			if flt(row.qty) <= 0:
@@ -346,6 +356,8 @@ class RestoOrder(Document):
 			elif not old or old.item_code != row.item_code or reprice:
 				# Prices always come from the price list, never from the screen.
 				row.rate = self.line_rate(row.item_code)
+				if old and reprice:
+					self.reprice_offer(row)
 			else:
 				# Same line: keep the price it got (a form or REST edit cannot change it).
 				row.rate = old.rate
