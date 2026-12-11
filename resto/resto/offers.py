@@ -153,6 +153,13 @@ def for_line(doc, item_code, at=None):
 	if cint(doc.get("staff_meal")):
 		return None, 0
 	group = frappe.get_cached_value("Item", item_code, "item_group")
+	# No offer can fit this dish: its price is not even read.
+	if not any(item_code in o["items"] or group in o["groups"] for o in all_offers()):
+		return None, 0
+	if not doc.flags.resto_base_price_list:
+		# Not validated yet (a dish being added): the order's lists as validate sets them, so a dish
+		# missing from the order type's list is priced from the base list (D-298).
+		doc.set_price_list()
 	return best(item_code, group, doc.order_type, doc.line_rate(item_code), at)
 
 

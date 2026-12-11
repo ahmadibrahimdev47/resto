@@ -16,8 +16,6 @@ from resto.tests import fixtures as fx
 from resto.tests.test_floor_customers_shift import CASHIER, MANAGER_USER, _manager
 
 PIN = "4321"
-# Names of this run: an offer used on an order is disabled at the end, never deleted.
-RUN = frappe.generate_hash(length=5)
 MONDAY_17 = datetime.datetime(2026, 12, 7, 17, 0)  # a Monday
 
 
@@ -45,15 +43,18 @@ class TestOffers(IntegrationTestCase):
 		frappe.set_user("Administrator")
 		for name in self.made:
 			frappe.db.set_value("Resto Offer", name, "enabled", 0)
-		frappe.cache.delete_value(offers.CACHE_KEY)
 		frappe.db.set_single_value("Resto Settings", self._kept)
 		frappe.clear_document_cache("Resto Settings", "Resto Settings")
+		# Kept off even if a call of the test committed the offer: no later test's dish takes it.
+		frappe.db.commit()  # nosemgrep
+		frappe.cache.delete_value(offers.CACHE_KEY)
 
 	def offer(self, name, rows, **kw):
 		doc = frappe.get_doc(
 			{
 				"doctype": "Resto Offer",
-				"offer_name": f"{name} {RUN}",
+				# Its own name each time (an offer used on an order is disabled at the end, never deleted).
+				"offer_name": f"{name} {frappe.generate_hash(length=8)}",
 				"discount_type": "Offer Price" if "offer_price" in kw else "Percentage",
 				"items": [{"item_code": r} if r.isupper() else {"item_group": r} for r in rows],
 				**kw,
@@ -176,5 +177,5 @@ class TestOffers(IntegrationTestCase):
 			self.offer("Bad hours", ["DISH-FRIES"], discount_percentage=10, from_time="10:00:00")
 		with self.assertRaises(frappe.ValidationError):
 			frappe.get_doc(
-				{"doctype": "Resto Offer", "offer_name": f"Both {RUN}", "discount_percentage": 10, "items": [{"item_code": "DISH-FRIES", "item_group": "Resto Food"}]}
+				{"doctype": "Resto Offer", "offer_name": f"Both {frappe.generate_hash(length=8)}", "discount_percentage": 10, "items": [{"item_code": "DISH-FRIES", "item_group": "Resto Food"}]}
 			).insert()
