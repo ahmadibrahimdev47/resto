@@ -448,6 +448,7 @@ const offer_percent = (o, rate) => {
 function best_offer(offers, item, order_type, rate, at) {
 	let found = null;
 	for (const o of offers || []) {
+		if (o.kind && o.kind !== "dish") continue;
 		if (!(o.types || []).includes(order_type)) continue;
 		if (!(o.items || []).includes(item.item_code) && !(o.groups || []).includes(item.item_group)) continue;
 		if (!offer_runs(o, at || new Date())) continue;
@@ -457,6 +458,134 @@ function best_offer(offers, item, order_type, rate, at) {
 	return found;
 }
 const off_price = (price, pct) => (flt(pct) ? Math.round(flt(price) * (1 - flt(pct) / 100) * 100) / 100 : flt(price));
+
+// Offers on a number of dishes (D-363): buy 3 get 1, any 3 for a price, a % off from 3 up. Worked out
+// as resto.resto.set_offers does (its notes say how), for the total on the screen at once and the bill
+// printed with no connection; both are tested on resto/tests/set_offer_cases.json.
+// lines: [{key, item, group, qty, price, discounted, at}]; the answer: {key: {offer, units: [[qty, price]], off}}.
+const in_cents = (v) => Math.floor(flt(v) * 100 + 0.5 + 1e-9);
+const cents_off = (c, pct) => Math.floor((c * (100 - flt(pct))) / 100 + 0.5 + 1e-9);
+function set_offers(lines, offers, runs) {
+	const taken = {};
+	let left = [...offers].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+	while (left.length) {
+		let best = null;
+		for (const offer of left) {
+			const units = set_units(lines.filter((l) => !(l.key in taken)), offer, runs);
+			const prices = set_prices(units, offer);
+			const off = [...prices].reduce((s, [i, c]) => s + units[i].cents - c, 0);
+			if (off > 0 && (!best || off > best.off)) best = { off, offer, units, prices };
+		}
+		if (!best) break;
+		left = left.filter((o) => o !== best.offer);
+		for (const [i, cents] of best.prices) {
+			const u = best.units[i];
+			const row = (taken[u.key] = taken[u.key] || { offer: best.offer.name, units: [], off: 0 });
+			if (cents === u.cents) continue; // bought in the set at its own price
+			row.off = Math.round((row.off + (u.cents - cents) / 100) * 100) / 100;
+			const same = row.units.find((x) => x[1] === cents / 100);
+			if (same) same[0] += 1;
+			else row.units.push([1, cents / 100]);
+		}
+	}
+	return taken;
+}
+const in_set = (l, items, groups) => (items || []).includes(l.item) || (groups || []).includes(l.group);
+// The dishes the offer may count, one by one, the dearest first.
+function set_units(lines, offer, runs) {
+	const out = [];
+	lines.forEach((l, pos) => {
+		const buys = in_set(l, offer.items, offer.groups);
+		const gets = in_set(l, offer.get_items, offer.get_groups);
+		const cents = in_cents(l.price);
+		if (!(buys || gets) || cents <= 0 || (l.discounted && !cint(offer.on_discounted))) return;
+		if (!runs(offer, l.at)) return;
+		for (let n = Math.floor(flt(l.qty) + 1e-9); n > 0; n--) out.push({ key: l.key, pos, cents, buys, gets });
+	});
+	return out.sort((a, b) => b.cents - a.cents || a.pos - b.pos);
+}
+const has_gifts = (offer) => !!((offer.get_items || []).length || (offer.get_groups || []).length);
+// Map of a unit's index -> its price in piasters, for the units in a set.
+function set_prices(units, offer) {
+	const out = new Map();
+	const buy = cint(offer.buy);
+	const most = cint(offer.max_sets);
+	if (buy < 1) return out;
+	const all = units.map((u, i) => i);
+	const bought = all.filter((i) => units[i].buys);
+	if (offer.kind === "percent") {
+		if (bought.length >= buy) (most ? bought.slice(0, buy * most) : bought).forEach((i) => out.set(i, cents_off(units[i].cents, offer.percent)));
+		return out;
+	}
+	if (offer.kind === "price") {
+		const price = in_cents(offer.set_price);
+		for (let n = 0; n < Math.floor(bought.length / buy) && !(most && n >= most); n++) {
+			const group = bought.slice(n * buy, (n + 1) * buy);
+			const total = group.reduce((s, i) => s + units[i].cents, 0);
+			if (total <= price) break;
+			let left = price;
+			group.slice(0, -1).forEach((i) => {
+				out.set(i, Math.floor((2 * units[i].cents * price + total) / (2 * total)));
+				left -= out.get(i);
+			});
+			out.set(group[group.length - 1], left);
+		}
+		return out;
+	}
+	const get = Math.max(cint(offer.get), 1);
+	if (!has_gifts(offer)) {
+		for (let n = 0; n < bought.length; n += buy + get) {
+			const group = bought.slice(n, n + buy + get);
+			if (group.length <= buy || (most && n / (buy + get) >= most)) break;
+			group.forEach((i, k) => out.set(i, k < buy ? units[i].cents : cents_off(units[i].cents, offer.get_percent)));
+		}
+		return out;
+	}
+	// The cheapest of the gift dishes are the gifts; a dish in both lists only when no other is left.
+	const gifts = all
+		.filter((i) => units[i].gets)
+		.sort((a, b) => units[a].buys - units[b].buys || units[a].cents - units[b].cents || units[a].pos - units[b].pos);
+	let sets = Math.floor(bought.length / buy);
+	if (most) sets = Math.min(sets, most);
+	for (let n = sets; n > 0; n--) {
+		for (let r = Math.min(n * get, gifts.length); r > (n - 1) * get; r--) {
+			const chosen = gifts.slice(0, r);
+			const rest = bought.filter((i) => !chosen.includes(i));
+			if (rest.length < n * buy) continue;
+			rest.slice(0, n * buy).forEach((i) => out.set(i, units[i].cents));
+			chosen.forEach((i) => out.set(i, cents_off(units[i].cents, offer.get_percent)));
+			return out;
+		}
+	}
+	return out;
+}
+// What the guest is one step away from: {offer, get} gifts not on the order yet, or {offer, more} dishes
+// that complete a set.
+function set_hints(lines, offers, runs) {
+	const hints = [];
+	for (const offer of offers) {
+		const buy = cint(offer.buy);
+		const most = cint(offer.max_sets);
+		const units = set_units(lines, offer, runs);
+		const bought = units.filter((u) => u.buys).length;
+		if (buy < 1 || !bought) continue;
+		if (offer.kind === "get") {
+			const get = Math.max(cint(offer.get), 1);
+			if (has_gifts(offer)) {
+				const only = units.filter((u) => u.gets).length;
+				const sets = Math.min(Math.floor(units.filter((u) => u.buys && !u.gets).length / buy), most || Infinity);
+				if (sets * get > only) hints.push({ offer: offer.name, get: sets * get - only });
+			} else {
+				const size = buy + get;
+				const rest = bought % size;
+				if (rest >= buy && !(most && Math.floor(bought / size) >= most)) hints.push({ offer: offer.name, get: size - rest });
+			}
+		} else if (offer.kind === "price" ? bought % buy === buy - 1 && !(most && Math.floor(bought / buy) >= most) : bought === buy - 1) {
+			hints.push({ offer: offer.name, more: 1 });
+		}
+	}
+	return hints;
+}
 
 const plain_line = (d) =>
 	d.kitchen_status === "Not Sent" &&
@@ -3371,6 +3500,7 @@ class RestoFloor {
 		// An offer running now (D-361): on the line at once, as the server will put it.
 		const offer = this.offer_now(item);
 		const each = off_price(rate, offer ? offer.percent : 0);
+		this.without_sets(o);
 		const same = o.items.find(
 			(d) =>
 				d.item_code === item.item_code &&
@@ -3392,10 +3522,12 @@ class RestoFloor {
 				modifiers: "[]",
 				line_discount_percentage: offer ? offer.percent : 0,
 				resto_offer: offer ? offer.name : null,
+				ordered_at: frappe.datetime.now_datetime(),
 				_pending: 1,
 			});
 		}
 		o.net_total = flt(o.net_total) + each;
+		this.with_sets(o);
 		this._gen++;
 		this._show_code = item.item_code;
 		if (this._tap_order && this._tap_order !== o.name) this.flush_taps();
@@ -4266,7 +4398,13 @@ class RestoFloor {
 
 	offer_tag(i) {
 		const off = this.offer_now(i);
-		if (!off) return "";
+		if (!off) {
+			// A quantity offer running now (D-363) that this dish counts for: its name, the price is the same.
+			const set = this.sets_running(this.order).find(
+				(x) => in_set({ item: i.item_code, group: i.item_group }, [...(x.items || []), ...(x.get_items || [])], [...(x.groups || []), ...(x.get_groups || [])]) && offer_runs(x, new Date())
+			);
+			return set ? `<span class="rf-otag">${esc(set.name)}</span>` : "";
+		}
 		const price = off_price(this.menu_rate(i), off.percent);
 		const what = off.timed ? __("Happy Hour", null, "Resto Offer") : __("Offer", null, "Resto Offer");
 		return `<span class="rf-otag ${off.timed ? "timed" : ""}" title="${esc(off.name)}">${what} · ${money(price)}</span>`;
@@ -4406,7 +4544,8 @@ class RestoFloor {
 		const lines = o.items.map((d) => {
 			const sent = d.kitchen_status !== "Not Sent";
 			const voided = d.kitchen_status === "Void";
-			const each = flt(d.qty) ? flt(d.amount) / flt(d.qty) : flt(d.rate);
+			// One dish's price before what a set offer takes off the line (D-363), shown apart.
+			const each = flt(d.qty) ? (flt(d.amount) + flt(d.set_offer_amount)) / flt(d.qty) : flt(d.rate);
 			const extra = [d.modifiers_text, d.sides_text, d.extras_text].filter(Boolean).map(esc);
 			const meta = [
 				d.course ? esc(__(d.course)) : "",
@@ -4418,6 +4557,9 @@ class RestoFloor {
 					? `<span class="rf-ok">${__("Free of charge")}</span>`
 					: flt(d.line_discount_percentage)
 					? `<span class="rf-ok">${__("Discount {0}%", [flt(d.line_discount_percentage, 2)])}</span>`
+					: "",
+				d.set_offer && !voided
+					? `<span class="rf-ok rf-oline">${flt(d.set_offer_amount) ? __("Offer: {0}, −{1}", [esc(d.set_offer), money(d.set_offer_amount)], "Resto Offer") : __("In the offer: {0}", [esc(d.set_offer)], "Resto Offer")}</span>`
 					: "",
 				d.notes ? `✎ ${esc(d.notes)}` : "",
 			].filter(Boolean);
@@ -4466,6 +4608,7 @@ class RestoFloor {
 			if (line._pending) return this.step_pending(line, step); // no line on the server yet
 			if (step > 0 && !this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
 			this._gen++;
+			this.without_sets(o);
 			const qty = flt(line.qty) + step;
 			const each = flt(line.qty) ? flt(line.amount) / flt(line.qty) : flt(line.rate);
 			o.net_total = flt(o.net_total) + step * each;
@@ -4474,6 +4617,7 @@ class RestoFloor {
 				line.qty = qty;
 				line.amount = each * qty;
 			}
+			this.with_sets(o);
 			this.render_lines();
 			this.flush_taps();
 			// The dish named, so a change kept on the device says which line it is.
@@ -4504,7 +4648,7 @@ class RestoFloor {
 			this.update_badges();
 			return;
 		}
-		this.$order.find(".rf-totals").html(`
+		this.$order.find(".rf-totals").html(`${this.sets_hint(o)}
 			<div class="rf-trow"><span>${__("Items Total")}</span><span class="rf-spacer"></span><span>${money(o.net_total)}</span></div>
 			${disc ? `<div class="rf-trow"><span>${__("Discount")}</span><span class="rf-spacer"></span><span dir="ltr">−${money(disc)}</span></div>` : ""}
 			${flt(o.service_charge_percent) ? `<div class="rf-trow rf-muted"><span>${__("Service Charge")} ${o.service_charge_percent}%</span></div>` : ""}
@@ -4601,12 +4745,71 @@ class RestoFloor {
 		this._gen++;
 		const o = this.order;
 		const each = off_price(line.rate, line.line_discount_percentage);
+		this.without_sets(o);
 		line.qty = flt(line.qty) - n;
 		line.amount = flt(line.amount) - n * each;
 		o.net_total = flt(o.net_total) - n * each;
 		if (line.qty <= 0) o.items = o.items.filter((d) => d !== line);
+		this.with_sets(o);
 		if (o.temp) this.save_temps();
 		this.render_lines();
+	}
+
+	// The set offers of the open order (D-363) taken off its lines before a change on the screen, and
+	// worked out again after it, as the server will. Not once a part of it is paid: the server keeps
+	// the sets billed, and its answer shows them.
+	without_sets(o) {
+		if (flt(o.invoiced_total)) return;
+		o.items.forEach((d) => {
+			const off = flt(d.set_offer_amount);
+			d.amount = flt(d.amount) + off;
+			if (d.kitchen_status !== "Void") o.net_total = flt(o.net_total) + off;
+			d.set_offer = null;
+			d.set_offer_amount = 0;
+		});
+	}
+
+	with_sets(o) {
+		if (flt(o.invoiced_total)) return;
+		const found = set_offers(this.set_lines(o), this.sets_running(o), (x, at) => offer_runs(x, at));
+		o.items.forEach((d, key) => {
+			const got = found[key];
+			if (!got) return;
+			d.set_offer = got.offer;
+			d.set_offer_amount = got.off;
+			d.amount = Math.round((flt(d.amount) - got.off) * 100) / 100;
+			o.net_total = Math.round((flt(o.net_total) - got.off) * 100) / 100;
+		});
+	}
+
+	sets_running(o) {
+		if (!o || o.staff_meal) return [];
+		return ((this.menu && this.menu.offers) || []).filter((x) => x.kind && x.kind !== "dish" && (x.types || []).includes(o.order_type));
+	}
+
+	set_lines(o) {
+		const groups = {};
+		((this.menu && this.menu.items) || []).forEach((i) => (groups[i.item_code] = i.item_group));
+		return o.items
+			.map((d, key) => ({
+				key,
+				item: d.item_code,
+				group: groups[d.item_code],
+				qty: d.qty,
+				price: off_price(d.rate, d.line_discount_percentage),
+				discounted: !!flt(d.line_discount_percentage),
+				at: d.ordered_at ? frappe.datetime.str_to_obj(d.ordered_at) : new Date(),
+				void: d.kitchen_status === "Void",
+			}))
+			.filter((l) => !l.void);
+	}
+
+	// «One more and the offer is complete», above the totals, so the cashier tells the guest.
+	sets_hint(o) {
+		if (flt(o.invoiced_total) || !["Open", "Bill Requested"].includes(o.status || "Open")) return "";
+		return set_hints(this.set_lines(o), this.sets_running(o), (x, at) => offer_runs(x, at) && offer_runs(x, new Date()))
+			.map((h) => `<div class="rf-hintset">${h.get ? __("«{0}»: add {1} gift(s)", [esc(h.offer), h.get], "Resto Offer") : __("«{0}»: one more dish completes it", [esc(h.offer)], "Resto Offer")}</div>`)
+			.join("");
 	}
 
 	async line_call(method, args) {
@@ -4919,7 +5122,8 @@ class RestoFloor {
 			.map((d) => {
 				const qty = flt(d.qty) - flt(d.billed_qty);
 				const each = flt(d.qty) ? flt(d.amount) / flt(d.qty) : flt(d.rate);
-				return { name: d.item_name, text: d.modifiers_text || "", qty, amount: round2(qty * each) };
+				const text = [d.modifiers_text, flt(d.set_offer_amount) ? __("Offer: {0}", [d.set_offer], "Resto Offer") : ""].filter(Boolean).join(" · ");
+				return { name: d.item_name, text, qty, amount: round2(qty * each) };
 			});
 		if (!rows.length) return null;
 		const food = round2(rows.reduce((s, x) => s + x.amount, 0));
@@ -6466,6 +6670,7 @@ class RestoFloor {
 		.rf-busy svg { animation:rf-spin 1s linear infinite; }
 		.rf-card-busy { position:relative; pointer-events:none; cursor:progress; }
 		.rf-otag { display:block; margin-top:2px; font-size:12px; font-weight:700; color:var(--rs-ready-ink); background:var(--rs-ready-soft); border-radius:var(--rs-radius-pill); padding:1px 8px; }
+		.rf-hintset { font-size:13px; font-weight:700; color:var(--rs-ready-ink); background:var(--rs-ready-soft); border-radius:8px; padding:4px 10px; margin-bottom:6px; }
 		.rf-otag.timed { color:var(--rs-saffron-ink); background:var(--rs-saffron-soft); }
 		.rf-irate.rf-was { text-decoration:line-through; opacity:.6; }
 		.rf-temp { background:var(--rs-held-soft); color:var(--rs-held-ink); border:1px dashed var(--rs-held); }

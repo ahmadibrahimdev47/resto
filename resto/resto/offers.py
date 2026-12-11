@@ -6,16 +6,20 @@ the dish was ordered, as the line's item discount (D-271): the bill, the invoice
 it the one way they take any item discount. It does not count against the cashier's discount
 limit; a discount given by hand afterwards replaces it and follows the limit. When several offers
 fit a dish, the one that takes most off wins.
+
+An offer on a number of dishes together (D-363) is read here too, and worked out for the whole order
+by resto.resto.set_offers.
 """
 
 import frappe
 from frappe.utils import cint, flt, get_datetime, getdate, now_datetime
 
+from resto.resto.set_offers import KINDS
 from resto.resto.utils import get_settings
 
 DAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 TYPE_FLAGS = {"Dine In": "dine_in", "Takeaway": "takeaway", "Delivery": "delivery"}
-CACHE_KEY = "resto_offers"
+CACHE_KEY = "resto_offers_2"
 
 
 def _seconds(value):
@@ -29,6 +33,23 @@ def _seconds(value):
 	return (parts[0] * 3600 + parts[1] * 60 + parts[2]) % 86400
 
 
+def _dishes(offer, table):
+	"""(items, menu groups with the groups under them) of one of the offer's tables."""
+	rows = frappe.get_all(
+		"Resto Offer Item",
+		filters={"parent": offer, "parenttype": "Resto Offer", "parentfield": table},
+		fields=["item_code", "item_group"],
+	)
+	groups = set()
+	for r in rows:
+		if r.item_group:
+			lft, rgt = frappe.db.get_value("Item Group", r.item_group, ["lft", "rgt"]) or (None, None)
+			if lft is None:
+				continue
+			groups.update(frappe.get_all("Item Group", filters={"lft": (">=", lft), "rgt": ("<=", rgt)}, pluck="name"))
+	return sorted({r.item_code for r in rows if r.item_code}), sorted(groups)
+
+
 def _load():
 	offers = []
 	for o in frappe.get_all(
@@ -36,30 +57,36 @@ def _load():
 		filters={"enabled": 1},
 		fields=[
 			"name", "discount_type", "discount_percentage", "offer_price", "valid_from", "valid_upto",
-			"from_time", "to_time", "dine_in", "takeaway", "delivery", *DAYS,
+			"from_time", "to_time", "dine_in", "takeaway", "delivery", "offer_type", "buy_qty", "get_qty",
+			"get_percent", "set_price", "max_sets", "on_discounted", *DAYS,
 		],
 	):
-		rows = frappe.get_all("Resto Offer Item", filters={"parent": o.name, "parenttype": "Resto Offer"}, fields=["item_code", "item_group"])
-		groups = set()
-		for r in rows:
-			if r.item_group:
-				lft, rgt = frappe.db.get_value("Item Group", r.item_group, ["lft", "rgt"]) or (None, None)
-				if lft is None:
-					continue
-				groups.update(frappe.get_all("Item Group", filters={"lft": (">=", lft), "rgt": ("<=", rgt)}, pluck="name"))
+		items, groups = _dishes(o.name, "items")
+		kind = KINDS.get(o.offer_type, "dish")
+		get_items, get_groups = _dishes(o.name, "get_items") if kind == "get" else ([], [])
+		by_percent = kind == "percent" or (kind == "dish" and o.discount_type == "Percentage")
 		offers.append(
 			{
 				"name": o.name,
-				"percent": flt(o.discount_percentage) if o.discount_type == "Percentage" else None,
-				"price": flt(o.offer_price) if o.discount_type == "Offer Price" else None,
+				"kind": kind,
+				"percent": flt(o.discount_percentage) if by_percent else None,
+				"price": flt(o.offer_price) if kind == "dish" and o.discount_type == "Offer Price" else None,
+				"buy": cint(o.buy_qty),
+				"get": cint(o.get_qty),
+				"get_percent": flt(o.get_percent),
+				"set_price": flt(o.set_price),
+				"max_sets": cint(o.max_sets),
+				"on_discounted": cint(o.on_discounted),
+				"get_items": get_items,
+				"get_groups": get_groups,
 				"from_date": str(o.valid_from) if o.valid_from else None,
 				"to_date": str(o.valid_upto) if o.valid_upto else None,
 				"from_s": _seconds(o.from_time),
 				"to_s": _seconds(o.to_time),
 				"days": [i for i, d in enumerate(DAYS) if cint(o.get(d))],
 				"types": [t for t, flag in TYPE_FLAGS.items() if cint(o.get(flag))],
-				"items": sorted({r.item_code for r in rows if r.item_code}),
-				"groups": sorted(groups),
+				"items": items,
+				"groups": groups,
 			}
 		)
 	return offers
@@ -77,6 +104,31 @@ def all_offers():
 
 def is_timed(offer):
 	return offer.get("from_s") is not None or bool(offer.get("days"))
+
+
+def dish_offers():
+	"""The offers on one dish by itself."""
+	return [o for o in all_offers() if o["kind"] == "dish"]
+
+
+def set_offers_on(settings=None):
+	"""The offers on a number of dishes together, while Resto Settings has them on."""
+	if not cint((settings or get_settings()).get("quantity_offers")):
+		return []
+	return [o for o in all_offers() if o["kind"] != "dish"]
+
+
+def same_sets(item_code, order_type, then, now):
+	"""Whether the same set offers run for this dish at both times: if not, one more of it is a line of
+	its own, so the dishes ordered in time keep their offer and the later ones do not take it."""
+	group = frappe.get_cached_value("Item", item_code, "item_group")
+	for o in set_offers_on():
+		if order_type in o["types"] and (
+			item_code in o["items"] or group in o["groups"] or item_code in o["get_items"] or group in o["get_groups"]
+		):
+			if runs(o, then or now) != runs(o, now):
+				return False
+	return True
 
 
 def kinds_on(settings=None):
@@ -133,7 +185,7 @@ def best(item_code, item_group, order_type, rate, at=None, settings=None):
 		return None, 0
 	at = at or now_datetime()
 	found, top = None, 0
-	for o in all_offers():
+	for o in dish_offers():
 		if order_type not in o["types"]:
 			continue
 		if item_code not in o["items"] and item_group not in o["groups"]:
@@ -154,7 +206,7 @@ def for_line(doc, item_code, at=None):
 		return None, 0
 	group = frappe.get_cached_value("Item", item_code, "item_group")
 	# No offer can fit this dish: its price is not even read.
-	if not any(item_code in o["items"] or group in o["groups"] for o in all_offers()):
+	if not any(item_code in o["items"] or group in o["groups"] for o in dish_offers()):
 		return None, 0
 	if not doc.flags.resto_base_price_list:
 		# Not validated yet (a dish being added): the order's lists as validate sets them, so a dish
@@ -188,8 +240,4 @@ def made_at(value):
 def menu_offers():
 	"""The offers for the floor screen's menu: its tags, and its bill printed with no connection."""
 	item_on, time_on = kinds_on()
-	return [
-		{k: o[k] for k in ("name", "percent", "price", "from_date", "to_date", "from_s", "to_s", "days", "types", "items", "groups")}
-		for o in all_offers()
-		if (time_on if is_timed(o) else item_on)
-	]
+	return [o for o in dish_offers() if (time_on if is_timed(o) else item_on)] + set_offers_on()

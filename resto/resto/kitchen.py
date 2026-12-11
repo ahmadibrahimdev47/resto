@@ -81,10 +81,14 @@ def send_lines(order, course=None, printed=None, at=None, lines=None):
 						"modifiers": "[]",
 						"kitchen_status": "Not Sent",
 						"billed_qty": 0,
+						"ordered_at": d.get("ordered_at"),
 					},
 				)
-				# The same price as the line it comes from (not today's price list).
+				# The same price as the line it comes from (not today's price list), and its discount or
+				# offer (D-361).
 				rest.flags.resto_rate = d.rate
+				for field in ("line_discount_percentage", "line_discount_reason", "line_discount_by", "resto_offer"):
+					rest.set(field, d.get(field))
 				d.qty = have
 				left[d.item_code] = 0
 				chosen.append(d)

@@ -19,7 +19,18 @@ PIN = "4321"
 MONDAY_17 = datetime.datetime(2026, 12, 7, 17, 0)  # a Monday
 
 
-class TestOffers(IntegrationTestCase):
+class OfferCase(IntegrationTestCase):
+	"""Offers made for one test and turned off after it (shared with test_set_offers)."""
+
+	SETTINGS = {
+		"require_pos_shift": 0,
+		"cashier_discount_limit": 10,
+		"require_manager_pin": 1,
+		"item_offers": 1,
+		"time_offers": 1,
+		"quantity_offers": 0,
+	}
+
 	@classmethod
 	def setUpClass(cls):
 		super().setUpClass()
@@ -30,12 +41,8 @@ class TestOffers(IntegrationTestCase):
 		frappe.set_user(MANAGER_USER)
 		approval.set_my_pin(PIN)
 		frappe.set_user("Administrator")
-		fields = ("require_pos_shift", "cashier_discount_limit", "require_manager_pin", "item_offers", "time_offers")
-		self._kept = {f: frappe.db.get_single_value("Resto Settings", f) for f in fields}
-		frappe.db.set_single_value(
-			"Resto Settings",
-			{"require_pos_shift": 0, "cashier_discount_limit": 10, "require_manager_pin": 1, "item_offers": 1, "time_offers": 1},
-		)
+		self._kept = {f: frappe.db.get_single_value("Resto Settings", f) for f in self.SETTINGS}
+		frappe.db.set_single_value("Resto Settings", self.SETTINGS)
 		frappe.clear_document_cache("Resto Settings", "Resto Settings")
 		self.made = []
 
@@ -72,6 +79,8 @@ class TestOffers(IntegrationTestCase):
 	def lines(self, order, code):
 		return [d for d in frappe.get_doc("Resto Order", order).items if d.item_code == code]
 
+
+class TestOffers(OfferCase):
 	def test_a_percent_offer_is_on_the_line_and_on_the_invoice(self):
 		name = self.offer("Fries 20", ["DISH-FRIES"], discount_percentage=20)
 		order = self.order(("DISH-FRIES", 2))  # 2 × 40

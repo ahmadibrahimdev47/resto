@@ -11,7 +11,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import offline, packaging, sides, sources
+from resto.resto import offline, packaging, set_offers, sides, sources
 from resto.resto.doctype.resto_order.resto_order import discounted
 from resto.resto.utils import CASHIER, get_settings, has_role, publish, require_role
 
@@ -121,7 +121,10 @@ def build_invoice(order, lines=None, customer=None):
 	si.posting_date = frappe.utils.nowdate()
 	si.posting_time = frappe.utils.nowtime()
 
-	prices = []  # (price, discount %) per appended invoice row, to re-apply after ERPNext fills defaults
+	# (price, discount %, its exact price or None) per appended invoice row, to re-apply after ERPNext
+	# fills defaults.
+	prices = []
+	offer_units = {}  # line -> [[qty, price]] of a set offer on this bill (D-363)
 	food_total = 0
 	extras = {}  # (item, price, set or line) -> extra portions billed apart (sides.py)
 	for row, qty in to_bill:
@@ -132,23 +135,36 @@ def build_invoice(order, lines=None, customer=None):
 			description += f" - {row.notes}"
 		if cint(order.get("print_sides")) and row.sides_text:
 			description += f" - {row.sides_text}"
-		_append_item(si, row.item_code, qty, flt(row.rate), description)
+		off = flt(row.get("line_discount_percentage"))
+		# The dishes a set offer gives free or cheaper are a row of their own (D-363): at the menu price
+		# with what the offer takes off, with their recipe and stock like the others.
+		parts = set_offers.split(order, row, qty)
+		for part, net in parts:
+			_append_item(si, row.item_code, part, flt(row.rate), description)
+			if net is not None:
+				offer_units.setdefault(row.name, []).append([part, net])
+				si.items[-1].resto_discount_reason = si.items[-1].resto_offer = row.get("set_offer")
+				prices.append((flt(row.rate), flt((flt(row.rate) - net) / flt(row.rate) * 100, 6) if flt(row.rate) else 0, net))
+				food_total += part * net
+				continue
+			# An item discount (D-271) is the row's own discount: the bill shows the price and what came off.
+			if off:
+				si.items[-1].resto_discount_reason = row.get("line_discount_reason")
+				si.items[-1].resto_discount_by = row.get("line_discount_by")
+				si.items[-1].resto_offer = row.get("resto_offer")  # D-361
+			prices.append((flt(row.rate), off, None))
+			food_total += part * discounted(row.rate, off)
+		rows = si.items[-len(parts) :]
 		# The sides changed from the recipe, for the copies of the bill and receipt that show them
 		# (Resto Print Copy "Show Side Dishes"); with the order tick they are in the description.
-		si.items[-1].resto_sides_text = row.get("sides_text") or None
+		for item in rows:
+			item.resto_sides_text = row.get("sides_text") or None
 		if row.get("sides"):
 			# Changed sides, as frozen when the line went to the kitchen: the invoice's validate
 			# hook packs them instead of the recipe's (sides.py).
 			served = row.get("sides_qty") or json.dumps(sides.qty_per_dish(row.item_code, json.loads(row.sides)), sort_keys=True)
-			si.items[-1].resto_sides = served
-		# An item discount (D-271) is the row's own discount: the bill shows the price and what came off.
-		off = flt(row.get("line_discount_percentage"))
-		if off:
-			si.items[-1].resto_discount_reason = row.get("line_discount_reason")
-			si.items[-1].resto_discount_by = row.get("line_discount_by")
-			si.items[-1].resto_offer = row.get("resto_offer")  # D-361
-		prices.append((flt(row.rate), off))
-		food_total += qty * discounted(row.rate, off)
+			for item in rows:
+				item.resto_sides = served
 		for mod in json.loads(row.modifiers or "[]"):
 			if flt(mod.get("price")) and mod.get("item"):
 				_append_item(si, mod["item"], qty, flt(mod["price"]), f"{mod['option']} - {row.item_name}")
@@ -156,7 +172,7 @@ def build_invoice(order, lines=None, customer=None):
 					si.items[-1].resto_discount_reason = row.get("line_discount_reason")
 					si.items[-1].resto_discount_by = row.get("line_discount_by")
 					si.items[-1].resto_offer = row.get("resto_offer")
-				prices.append((flt(mod["price"]), off))
+				prices.append((flt(mod["price"]), off, None))
 				food_total += qty * discounted(mod["price"], off)
 		# Extra portions above the recipe's sides, as frozen when the line went to the kitchen: their
 		# own line at the option's extra price, deducting their own item (sides.py, D-191). Extras
@@ -191,7 +207,7 @@ def build_invoice(order, lines=None, customer=None):
 			si.items[-1].resto_free_extra = 1
 			si.items[-1].resto_free_value = flt(qty * price, si.items[-1].precision("amount"))
 			si.items[-1].resto_free_by = x["by"]
-		prices.append((0 if free else price, 0))
+		prices.append((0 if free else price, 0, None))
 		food_total += 0 if free else qty * price
 
 	# The fee goes on one invoice: the first one that is not cancelled.
@@ -205,14 +221,14 @@ def build_invoice(order, lines=None, customer=None):
 		if not settings.delivery_fee_item:
 			frappe.throw(_("Set the Delivery Fee Item in Resto Settings first"))
 		_append_item(si, settings.delivery_fee_item, 1, delivery_fee, _("Delivery Fee"))
-		prices.append((delivery_fee, 0))
+		prices.append((delivery_fee, 0, None))
 
 	# Packaging and automatic consumables (D-217, D-224): stock lines at no price, so the bill's
 	# cost of goods sold includes them; each on the order types ticked for it.
 	for item_code, qty, kind in packaging.lines(order, to_bill, active_invoices):
 		_append_item(si, item_code, qty, 0, sides._t("Packaging" if kind == packaging.DISH else "Consumables"))
 		si.items[-1].resto_packaging = kind
-		prices.append((0, 0))
+		prices.append((0, 0, None))
 
 	# ERPNext fills accounts, warehouse, cost center, payments and the tax template from the
 	# POS Profile.
@@ -224,9 +240,9 @@ def build_invoice(order, lines=None, customer=None):
 		si.set("items", [d for d in si.items if not d.get("is_free_item")])
 		for i, d in enumerate(si.items, 1):
 			d.idx = i
-	for item, (price, off) in zip(si.items, prices, strict=True):
+	for item, (price, off, net) in zip(si.items, prices, strict=True):
 		item.price_list_rate = price
-		item.rate = discounted(price, off)
+		item.rate = discounted(price, off) if net is None else net
 		item.discount_percentage = off
 		item.discount_amount = flt(price - item.rate, item.precision("discount_amount")) if off else 0
 		item.margin_type = ""
@@ -268,6 +284,7 @@ def build_invoice(order, lines=None, customer=None):
 	)
 	si.calculate_taxes_and_totals()
 	si.flags.resto_lines = {row.name: qty for row, qty in to_bill}
+	si.flags.resto_offer_units = offer_units
 	si.flags.resto_billing = True  # may carry Sides Served (sides.py)
 	return si
 
@@ -624,6 +641,7 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 			"grand_total": si.grand_total,
 			"paid_by": frappe.session.user,
 			"lines": json.dumps(billed),
+			"offer_units": json.dumps(si.flags.resto_offer_units) if si.flags.resto_offer_units else None,
 			"request_id": request_id,
 		},
 	)

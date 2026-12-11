@@ -11,12 +11,23 @@
  "field_order": [
   "offer_name",
   "enabled",
+  "offer_type",
   "column_break_top",
   "discount_type",
   "discount_percentage",
   "offer_price",
+  "quantity_section",
+  "buy_qty",
+  "set_price",
+  "get_qty",
+  "get_percent",
+  "column_break_quantity",
+  "max_sets",
+  "on_discounted",
   "applies_section",
   "items",
+  "gifts_section",
+  "get_items",
   "when_section",
   "valid_from",
   "valid_upto",
@@ -58,6 +69,17 @@
    "in_standard_filter": 1
   },
   {
+   "fieldname": "offer_type",
+   "fieldtype": "Select",
+   "label": "Offer Type",
+   "options": "Dish Discount\nBuy and Get\nAny Quantity for a Price\nDiscount on a Quantity",
+   "default": "Dish Discount",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Dish Discount: each dish by itself. Buy and Get: buy 3, the fourth free or cheaper. Any Quantity for a Price: any 3 for 100. Discount on a Quantity: from 3 dishes up, a % off them."
+  },
+  {
    "fieldname": "column_break_top",
    "fieldtype": "Column Break"
   },
@@ -68,28 +90,83 @@
    "options": "Percentage\nOffer Price",
    "default": "Percentage",
    "reqd": 1,
-   "in_list_view": 1
+   "in_list_view": 0,
+   "depends_on": "eval:(!doc.offer_type || doc.offer_type=='Dish Discount')"
   },
   {
    "fieldname": "discount_percentage",
    "fieldtype": "Percent",
    "label": "Discount %",
-   "depends_on": "eval:doc.discount_type=='Percentage'",
-   "mandatory_depends_on": "eval:doc.discount_type=='Percentage'",
+   "depends_on": "eval:((!doc.offer_type || doc.offer_type=='Dish Discount') && doc.discount_type=='Percentage') || doc.offer_type=='Discount on a Quantity'",
+   "mandatory_depends_on": "eval:((!doc.offer_type || doc.offer_type=='Dish Discount') && doc.discount_type=='Percentage') || doc.offer_type=='Discount on a Quantity'",
    "in_list_view": 1
   },
   {
    "fieldname": "offer_price",
    "fieldtype": "Currency",
    "label": "Offer Price",
-   "depends_on": "eval:doc.discount_type=='Offer Price'",
-   "mandatory_depends_on": "eval:doc.discount_type=='Offer Price'",
+   "depends_on": "eval:(!doc.offer_type || doc.offer_type=='Dish Discount') && doc.discount_type=='Offer Price'",
+   "mandatory_depends_on": "eval:(!doc.offer_type || doc.offer_type=='Dish Discount') && doc.discount_type=='Offer Price'",
    "description": "The price of one dish during the offer; its priced options get the same % off. A dish already at this price or less is not changed."
+  },
+  {
+   "fieldname": "quantity_section",
+   "fieldtype": "Section Break",
+   "label": "Quantity",
+   "depends_on": "eval:doc.offer_type && doc.offer_type!='Dish Discount'"
+  },
+  {
+   "fieldname": "buy_qty",
+   "fieldtype": "Int",
+   "label": "Number of Dishes",
+   "default": "2",
+   "description": "How many of the dishes below the guest takes for the offer, whichever they are. In «Buy and Get», the gift comes on top of them: 3 and 1 means the fourth is the gift."
+  },
+  {
+   "fieldname": "set_price",
+   "fieldtype": "Currency",
+   "label": "Price of Them All",
+   "depends_on": "eval:doc.offer_type=='Any Quantity for a Price'",
+   "mandatory_depends_on": "eval:doc.offer_type=='Any Quantity for a Price'",
+   "description": "Priced options and extras are paid on top."
+  },
+  {
+   "fieldname": "get_qty",
+   "fieldtype": "Int",
+   "label": "Number of Gifts",
+   "default": "1",
+   "depends_on": "eval:doc.offer_type=='Buy and Get'"
+  },
+  {
+   "fieldname": "get_percent",
+   "fieldtype": "Percent",
+   "label": "Discount on the Gift %",
+   "default": "100",
+   "depends_on": "eval:doc.offer_type=='Buy and Get'",
+   "description": "100 is free. 50 with 1 and 1 is «the second at half price»."
+  },
+  {
+   "fieldname": "column_break_quantity",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "max_sets",
+   "fieldtype": "Int",
+   "label": "Most Times per Order",
+   "description": "Empty or 0: as many times as the dishes make up."
+  },
+  {
+   "fieldname": "on_discounted",
+   "fieldtype": "Check",
+   "label": "Count Discounted Dishes",
+   "default": "0",
+   "description": "Dishes that already have a discount or a dish offer count too. Unticked, they are left out."
   },
   {
    "fieldname": "applies_section",
    "fieldtype": "Section Break",
-   "label": "Dishes"
+   "label": "Dishes",
+   "description": "Dishes the offer is for. In a quantity offer: the dishes the guest buys."
   },
   {
    "fieldname": "items",
@@ -98,6 +175,19 @@
    "options": "Resto Offer Item",
    "reqd": 1,
    "description": "A dish, or a menu group for every dish in it (and in the groups under it)."
+  },
+  {
+   "fieldname": "gifts_section",
+   "fieldtype": "Section Break",
+   "label": "Gifts",
+   "depends_on": "eval:doc.offer_type=='Buy and Get'"
+  },
+  {
+   "fieldname": "get_items",
+   "fieldtype": "Table",
+   "options": "Resto Offer Item",
+   "label": "Gift Dishes or Menu Groups",
+   "description": "Empty: the gift is from the same dishes, the cheapest one. Otherwise the cheapest of these on the order. The cashier adds the gift to the order like any dish."
   },
   {
    "fieldname": "when_section",
@@ -208,7 +298,7 @@
  "is_submittable": 0,
  "istable": 0,
  "links": [],
- "modified": "2026-12-11 12:00:00.000000",
+ "modified": "2026-12-12 00:30:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Offer",

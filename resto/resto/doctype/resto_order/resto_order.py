@@ -5,7 +5,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import pricing, sides
+from resto.resto import pricing, set_offers, sides
 from resto.resto.utils import CASHIER, MANAGER, WAITER, get_settings, has_role
 
 ACTIVE = ("Open", "Bill Requested")
@@ -48,8 +48,8 @@ SERVER_HEADER_FIELDS = (
 )
 # Changes that make a printed bill wrong.
 BILL_FIELDS = ("discount_amount", "service_charge_percent", "delivery_fee", "customer", "net_total")
-BILL_LINE_FIELDS = ("qty", "rate", "modifiers_amount", "sides_amount", "kitchen_status", "billed_qty", "line_discount_percentage")
-SERVER_LINE_FIELDS = ("kitchen_status", "station", "ticket", "sent_at", "billed_qty", "void_reason", "voided_by", "sides", "sides_text", "sides_qty", "sides_extras", "sides_amount", "void_waste", "sides_free", "sides_free_by", "sides_free_value", "line_discount_percentage", "line_discount_amount", "line_discount_reason", "line_discount_by", "resto_offer")
+BILL_LINE_FIELDS = ("qty", "rate", "modifiers_amount", "sides_amount", "kitchen_status", "billed_qty", "line_discount_percentage", "set_offer_amount")
+SERVER_LINE_FIELDS = ("kitchen_status", "station", "ticket", "sent_at", "billed_qty", "void_reason", "voided_by", "sides", "sides_text", "sides_qty", "sides_extras", "sides_amount", "void_waste", "sides_free", "sides_free_by", "sides_free_value", "line_discount_percentage", "line_discount_amount", "line_discount_reason", "line_discount_by", "resto_offer", "set_offer", "set_offer_units", "set_offer_amount", "ordered_at")
 
 
 class RestoOrder(Document):
@@ -105,6 +105,8 @@ class RestoOrder(Document):
 		self.validate_table()
 		self.validate_lines()
 		self.check_ordering()
+		# The offers on a number of dishes together (D-363), when the dishes changed.
+		set_offers.apply(self, dish_price)
 		self.calculate_totals()
 		self.validate_discount()
 		if (
@@ -324,6 +326,8 @@ class RestoOrder(Document):
 				if not old:
 					row.kitchen_status = NOT_SENT
 					row.billed_qty = 0
+			if not old and not row.get("ordered_at"):
+				row.ordered_at = now_datetime()  # for the offers running then (D-363)
 			if old and old.kitchen_status != NOT_SENT:
 				for field in LOCKED_LINE_FIELDS:
 					if field == "sides_amount" and self.flags.resto_api and row.flags.resto_free_mark:
@@ -378,6 +382,8 @@ class RestoOrder(Document):
 				if flt(row.get("line_discount_percentage"))
 				else 0
 			)
+			row.set_offer_amount = flt(set_offers.off(row, dish_price(row)), row.precision("set_offer_amount"))
+			row.amount = flt(row.amount - row.set_offer_amount, row.precision("amount"))
 			if row.kitchen_status == VOID:
 				continue
 			total_qty += flt(row.qty)
@@ -498,7 +504,9 @@ def discount_base(doc):
 		frappe.db.sql("select sum(discount_amount) from `tabSales Invoice` where name in %s and docstatus = 1", (active,))[0][0]
 	)
 	unbilled = sum(
-		(flt(d.qty) - flt(d.billed_qty)) * unit_amount(d) for d in doc.unbilled_lines()
+		(flt(d.qty) - flt(d.billed_qty)) * unit_amount(d)
+		- sum(qty * max(dish_price(d) - net, 0) for qty, net in set_offers.left_units(doc, d))
+		for d in doc.unbilled_lines()
 	)
 	return unbilled, max(flt(doc.discount_amount) - given, 0)
 
@@ -508,6 +516,11 @@ def discounted(price, percent):
 	if not flt(percent):
 		return flt(price)
 	return flt(flt(price) * (1 - flt(percent) / 100), frappe.get_precision("Sales Invoice Item", "rate") or 2)
+
+
+def dish_price(row):
+	"""One dish of the line less its item discount, without its options and extra portions."""
+	return discounted(row.rate, row.get("line_discount_percentage"))
 
 
 def option_prices(row):

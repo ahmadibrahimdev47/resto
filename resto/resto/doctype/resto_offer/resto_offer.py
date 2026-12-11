@@ -1,17 +1,25 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import flt, getdate
+from frappe.utils import cint, flt, getdate
+
+from resto.resto.offers import CACHE_KEY
+from resto.resto.set_offers import KINDS
 
 
 class RestoOffer(Document):
 	"""A discount on dishes set ahead by the manager (D-361): applied by itself to a dish added to an
-	order while the offer runs (resto.resto.offers)."""
+	order while the offer runs (resto.resto.offers), or to a number of dishes together (D-363,
+	resto.resto.set_offers)."""
 
 	def validate(self):
-		if self.discount_type == "Percentage" and not 0 < flt(self.discount_percentage) <= 100:
+		self.offer_type = self.offer_type or "Dish Discount"
+		by_dish = self.offer_type not in KINDS
+		if (self.offer_type == "Discount on a Quantity" or (by_dish and self.discount_type == "Percentage")) and not 0 < flt(self.discount_percentage) <= 100:
 			frappe.throw(_("Discount % must be more than 0 and at most 100"))
-		if self.discount_type == "Offer Price" and flt(self.offer_price) < 0:
+		if not by_dish:
+			self.validate_quantity()
+		if by_dish and self.discount_type == "Offer Price" and flt(self.offer_price) < 0:
 			frappe.throw(_("The offer price cannot be below zero"))
 		if self.valid_from and self.valid_upto and getdate(self.valid_upto) < getdate(self.valid_from):
 			frappe.throw(_("To Date cannot be before From Date"))
@@ -21,8 +29,28 @@ class RestoOffer(Document):
 			frappe.throw(_("From Time and To Time cannot be the same"))
 		if not (self.dine_in or self.takeaway or self.delivery):
 			frappe.throw(_("Tick at least one order type"))
+		self.validate_dishes(self.items)
+		if self.offer_type == "Buy and Get":
+			self.validate_dishes(self.get_items)
+		else:
+			self.set("get_items", [])
+
+	def validate_quantity(self):
+		if cint(self.buy_qty) < (1 if self.offer_type == "Buy and Get" else 2):
+			frappe.throw(_("Enter the number of dishes the offer is for"))
+		if cint(self.max_sets) < 0:
+			frappe.throw(_("Most Times per Order cannot be below zero"))
+		if self.offer_type == "Buy and Get":
+			if cint(self.get_qty) < 1:
+				frappe.throw(_("Enter the number of gifts"))
+			if not 0 < flt(self.get_percent) <= 100:
+				frappe.throw(_("Discount % must be more than 0 and at most 100"))
+		if self.offer_type == "Any Quantity for a Price" and flt(self.set_price) <= 0:
+			frappe.throw(_("Enter the price of the dishes together"))
+
+	def validate_dishes(self, rows):
 		seen = set()
-		for row in self.items:
+		for row in rows:
 			if bool(row.item_code) == bool(row.item_group):
 				frappe.throw(_("Row {0}: choose a dish or a menu group, not both").format(row.idx))
 			key = row.item_code or row.item_group
@@ -31,7 +59,7 @@ class RestoOffer(Document):
 			seen.add(key)
 
 	def on_update(self):
-		frappe.cache.delete_value("resto_offers")
+		frappe.cache.delete_value(CACHE_KEY)
 
 	def on_trash(self):
-		frappe.cache.delete_value("resto_offers")
+		frappe.cache.delete_value(CACHE_KEY)

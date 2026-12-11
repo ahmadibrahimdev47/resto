@@ -829,7 +829,7 @@ def add_items(order, items, view=0, op=None, kitchen_printed=0, made_at=None):
 		qty = flt(it.get("qty") or 1)
 		offer, percent = offers.for_line(doc, it.get("item_code"), at)
 		same = _plain_unsent_line(doc, it, offer, percent)
-		if same:
+		if same and offers.same_sets(same.item_code, doc.order_type, same.get("ordered_at"), at):
 			# The same dish tapped again: one line with more dishes, not a second line.
 			same.qty = flt(same.qty) + qty
 			continue
@@ -844,6 +844,7 @@ def add_items(order, items, view=0, op=None, kitchen_printed=0, made_at=None):
 				"modifiers": json.dumps(it.get("modifiers") or []),
 				"kitchen_status": "Not Sent",
 				"billed_qty": 0,
+				"ordered_at": at,
 			},
 		)
 		if offer:
@@ -886,6 +887,8 @@ def update_line(order, line, qty=None, notes=None, course=None, hold=None, view=
 		row.line_discount_percentage = 0
 		row.line_discount_reason = row.line_discount_by = None
 		doc.add_comment("Info", _("Item discount on {0} taken off").format(row.item_name))
+	if flt(row.qty) > old_qty and not offers.same_sets(row.item_code, doc.order_type, row.get("ordered_at"), now_datetime()):
+		row.ordered_at = now_datetime()  # ordered again after an offer began or ended (D-363)
 	if notes is not None:
 		row.notes = notes
 	if course is not None:
@@ -1531,6 +1534,7 @@ def merge_orders(target, source):
 	if not src.served_marked_at:
 		tgt.served_marked_at = None  # dishes joined that were not marked served (D-291)
 	_reopen_if_billed(tgt)
+	tgt.flags.resto_set_offers = True  # the offers on the dishes of both together (D-363)
 	_save(tgt)
 	tgt.add_comment("Info", _("Merged order {0} into this order").format(src.name))
 	return tgt.name
