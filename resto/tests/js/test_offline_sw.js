@@ -20,7 +20,7 @@ function worker(answer) {
 	const sandbox = {
 		URL, Response, Promise, Error, Set, Math, setTimeout, clearTimeout, console,
 		self: { location: { origin: ORIGIN }, addEventListener: (name, fn) => (on[name] = fn), skipWaiting() {}, clients: { claim() {} } },
-		fetch: async (r) => answer(new URL(r.url).pathname),
+		fetch: async (r, init) => answer(new URL(r.url).pathname, init),
 		caches: {
 			keys: async () => Object.keys(stores),
 			delete: async (k) => delete stores[k],
@@ -102,6 +102,22 @@ test("only the desk is kept: not the login or the site's own pages", async () =>
 	for (const p of ["/login", "/desktop", "/application", "/api/method/ping"]) assert.equal(w.go(p), undefined, p);
 	assert.equal(w.go("/desk", "navigate", "POST"), undefined);
 	assert.equal(w.go("/desk/resto-floor", "cors"), undefined);
+});
+
+test("a page the browser itself kept is never taken for the server's answer", async () => {
+	const state = { up: true };
+	// The browser's cache: / was kept, and answers with no connection unless the request says no.
+	const w = worker((p, init) => {
+		if (state.up) return html(p);
+		if (p === "/" && !(init && init.cache === "no-store")) return html("an old page");
+		throw new TypeError("Failed to fetch");
+	});
+	await w.go("/desk/resto-floor");
+	await w.go("/");
+	state.up = false;
+	const res = await w.go("/");
+	assert.equal(res.status, 302);
+	assert.equal(res.headers.get("location"), `${ORIGIN}/desk/resto-floor`);
 });
 
 test("nothing kept yet: the browser's own error, not a blank page", async () => {

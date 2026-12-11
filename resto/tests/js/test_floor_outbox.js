@@ -90,6 +90,19 @@ test("a stale change discarded is not sent; closed without a choice it is asked 
 	assert.equal(t.outbox().length, 0);
 });
 
+test("'not connected' is told once while it is on the screen", async () => {
+	const t = load(answers("silent"));
+	t.floor.drain = () => Promise.resolve();
+	t.floor.offline = true;
+	t.set_outbox([job({ label: "+1 × Water" })]);
+	for (let i = 0; i < 4; i++) assert.equal(await t.floor.settled(), false);
+	assert.equal(t.seen.msgs.filter((m) => String(m).startsWith("Not connected")).length, 1);
+	t.close_msg();
+	await t.floor.settled(); // read and closed: told again
+	assert.equal(t.seen.msgs.filter((m) => String(m).startsWith("Not connected")).length, 2);
+	t.done();
+});
+
 test("a server error is not 'not connected': what waits is shown, and it closes once sent again", async () => {
 	const t = load(answers(502, "ok"));
 	t.set_outbox([job({ label: "+1 × Water" })]);

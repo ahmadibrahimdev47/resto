@@ -134,6 +134,14 @@ function source_label(sources, key) {
 // What a shift button is called and what it does (D-310): one line under each in the menu.
 const SM = (text) => __(text, null, "Resto Shift Menu");
 
+// A message already on the screen is not added to it again: pressed over and over with no connection,
+// the same line would fill the window.
+function tell_once(text) {
+	const open = frappe.msg_dialog && frappe.msg_dialog.msg_area;
+	if (open && open.text().includes(text)) return;
+	frappe.msgprint(text);
+}
+
 // A manager's approval for what a waiter or cashier cannot do alone (D-204): a manager on this
 // screen needs none ({}); otherwise the manager chooses their name and types their PIN here. The
 // server checks it inside the action itself, for that action and amount only. null: not given.
@@ -966,7 +974,7 @@ class RestoFloor {
 		if (this._locked || !this.floor || !this.floor.screen_lock) return;
 		if (!this.floor.has_pin) return this.set_my_pin("lock", true);
 		if (this.offline || navigator.onLine === false) {
-			return frappe.msgprint(__("Not connected: the screen locks when the connection is back (its PIN is checked on the server)."));
+			return tell_once(__("Not connected: the screen locks when the connection is back (its PIN is checked on the server)."));
 		}
 		if (!(await this.settled()) || this._locked) return;
 		try {
@@ -3761,7 +3769,7 @@ class RestoFloor {
 				await this.drain();
 				// "Sent" only when none was refused (a refusal says so itself).
 				if (!outbox().length) (this._refusals || 0) === refusals && frappe.show_alert({ message: __("Changes sent"), indicator: "green" });
-				else if (this.offline) frappe.msgprint(__("Not connected: the last changes are kept on this device and sent when the connection is back. Try again then."));
+				else if (this.offline) tell_once(__("Not connected: the last changes are kept on this device and sent when the connection is back. Try again then."));
 				else this.show_pending();
 			},
 			secondary_action_label: __("Discard"),
@@ -4302,7 +4310,7 @@ class RestoFloor {
 		await this.flush_taps();
 		if (!outbox().length) return true;
 		if (this.offline) {
-			frappe.msgprint(__("Not connected: the last changes are kept on this device and sent when the connection is back. Try again then."));
+			tell_once(__("Not connected: the last changes are kept on this device and sent when the connection is back. Try again then."));
 		} else {
 			this.show_pending();
 		}
@@ -5497,7 +5505,7 @@ class RestoFloor {
 		if (!lines.length) return frappe.show_alert({ message: __("Nothing new to send"), indicator: "blue" });
 		// A device that does not print (a waiter's tablet): nothing is marked sent, the kitchen gets nothing.
 		if (!this.prints_here()) {
-			return frappe.msgprint(__("No connection, and this device does not print. The dishes stay unsent: send them again once the connection is back, or print from the cashier's device."));
+			return tell_once(__("No connection, and this device does not print. The dishes stay unsent: send them again once the connection is back, or print from the cashier's device."));
 		}
 		const printed = {};
 		lines.forEach((d) => (printed[d.item_code] = flt(printed[d.item_code]) + flt(d.qty)));
@@ -5506,7 +5514,7 @@ class RestoFloor {
 		const names = lines.filter((d) => d.name && !d._pending).map((d) => d.name);
 		const ok = await resto.print_html(this.ticket_html(o, lines, tried));
 		if (!ok) {
-			return frappe.msgprint(__("No connection, and this device could not print the kitchen ticket. Try again, or tell the kitchen."));
+			return tell_once(__("No connection, and this device could not print the kitchen ticket. Try again, or tell the kitchen."));
 		}
 		// The dishes went to the kitchen on paper: the changes that made them are sent, never
 		// discarded (the order must bill what was cooked).
@@ -5526,7 +5534,7 @@ class RestoFloor {
 	async bill_here() {
 		const o = this.order;
 		if (!this.prints_here()) {
-			return frappe.msgprint(__("No connection, and this device does not print bills. Print the bill from the cashier's device."));
+			return tell_once(__("No connection, and this device does not print bills. Print the bill from the cashier's device."));
 		}
 		// As the server's bill: what is not sent to the kitchen is sent or taken off first.
 		const unsent = o.items.filter((d) => d.kitchen_status === "Not Sent");
@@ -5536,7 +5544,7 @@ class RestoFloor {
 		const bill = this.bill_on_device(o);
 		if (!bill) return frappe.msgprint(__("Nothing left to bill on this order"));
 		if (!(await resto.print_html(this.bill_html(o, bill)))) {
-			return frappe.msgprint(__("No connection, and this device could not print the bill. Try again."));
+			return tell_once(__("No connection, and this device could not print the bill. Try again."));
 		}
 		frappe.show_alert({ message: __("No connection: the bill was printed on this device."), indicator: "orange" }, 8);
 	}

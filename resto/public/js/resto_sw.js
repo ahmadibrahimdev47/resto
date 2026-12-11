@@ -44,12 +44,16 @@ function offline_path(path) {
 	return null;
 }
 
+// A page always comes from the server, never from the browser's own cache: Frappe lets it keep a website
+// page (such as /) for hours, and with no connection that old page would open in place of the floor.
+const FRESH = { cache: "no-store" };
+
 const down = (res) => !res || [502, 503, 504].includes(res.status);
 
-function timed(request) {
+function timed(request, init) {
 	return new Promise((resolve, reject) => {
 		const t = setTimeout(() => reject(new Error("timeout")), WAIT_MS);
-		fetch(request).then(
+		fetch(request, init).then(
 			(r) => {
 				clearTimeout(t);
 				resolve(r);
@@ -72,7 +76,7 @@ async function page(request) {
 	const at = offline_path(url.pathname);
 	let res;
 	try {
-		res = await timed(request);
+		res = await timed(request, FRESH);
 		if (down(res)) throw new Error("down");
 		// The desk as it really came (not a redirect to the login): every one of its pages is the same
 		// page, the address decides what it shows, so one copy does for all.

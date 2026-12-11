@@ -178,9 +178,9 @@ def _ran_out():
 	return list(once.values())
 
 
-def _dishes_using(prep_item):
-	"""The menu dishes whose recipe uses the prepared ingredient, in its ingredients or its sides,
-	also through a dish used inside another."""
+def _recipe_uses():
+	"""{ingredient: the menu dishes whose own recipe has it, in its ingredients or its sides}. It reads
+	every recipe line: once per request for all the ingredients, never once per dish."""
 	from resto.resto.doctype.resto_recipe.resto_recipe import MENU
 
 	uses = {}
@@ -192,6 +192,12 @@ def _dishes_using(prep_item):
 		as_dict=True,
 	):
 		uses.setdefault(r.item_code, set()).add(r.item)
+	return uses
+
+
+def _dishes_using(prep_item, uses):
+	"""The menu dishes whose recipe uses the prepared ingredient, also through a dish used inside
+	another. uses: _recipe_uses()."""
 	found, todo = set(), [prep_item]
 	while todo:
 		for dish in uses.get(todo.pop(), ()):
@@ -201,10 +207,11 @@ def _dishes_using(prep_item):
 	return found
 
 
-def _suggestion(row, station, menu, out):
+def _suggestion(row, station, menu, out, uses):
 	from resto.resto.routing import get_station
 
-	dishes = [i for i in menu if i["item_code"] in _dishes_using(row.item_code) and i["item_code"] not in out]
+	using = _dishes_using(row.item_code, uses)
+	dishes = [i for i in menu if i["item_code"] in using and i["item_code"] not in out]
 	if station:
 		dishes = [i for i in dishes if get_station(i["item_code"]) == station]
 	if not dishes:
@@ -249,8 +256,8 @@ def prep_suggestions(station=None):
 	ran_out = [r for r in _ran_out() if frappe.db.get_default(_dismissed_key(r.item_code)) != str(r.stocked_at)]
 	if not ran_out:
 		return []
-	menu, out = _menu(), out_codes()
-	return [s for s in (_suggestion(r, station, menu, out) for r in ran_out) if s]
+	menu, out, uses = _menu(), out_codes(), _recipe_uses()
+	return [s for s in (_suggestion(r, station, menu, out, uses) for r in ran_out) if s]
 
 
 def _ran_out_row(prep_item):
@@ -266,7 +273,7 @@ def suggestion_mark(prep_item, station=None, dishes=None):
 	`dishes`, only those ticked of them (D-331): a sauce in many trays need not close all of them."""
 	_check_marking()
 	row = _ran_out_row(prep_item)
-	suggestion = _suggestion(row, station, _menu(), out_codes())
+	suggestion = _suggestion(row, station, _menu(), out_codes(), _recipe_uses())
 	listed = [d["item_code"] for d in (suggestion or {}).get("dishes") or []]
 	if dishes is not None:
 		ticked = set(frappe.parse_json(dishes) if isinstance(dishes, str) else dishes)

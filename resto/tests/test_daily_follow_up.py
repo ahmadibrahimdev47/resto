@@ -5,6 +5,7 @@ bench --site test.resto run-tests --module resto.tests.test_daily_follow_up
 """
 
 import json
+from unittest.mock import patch
 
 import frappe
 from frappe import _
@@ -56,6 +57,8 @@ class TestDailyFollowUp(IntegrationTestCase):
 		# Free all tables between tests.
 		for name in frappe.get_all("Resto Order", filters={"status": ("in", ("Open", "Bill Requested"))}, pluck="name"):
 			frappe.db.set_value("Resto Order", name, "status", "Cancelled")
+		# Tickets earlier runs left open: «محتاج انتباهك» lists the 20 longest only.
+		frappe.db.sql("update `tabResto Kitchen Ticket` set status = 'Served' where status in ('New', 'In Progress')")
 
 	def tearDown(self):
 		frappe.set_user("Administrator")
@@ -212,6 +215,23 @@ class TestDailyFollowUp(IntegrationTestCase):
 		finally:
 			frappe.db.set_value("Bin", bin_name, "actual_qty", held)
 			frappe.defaults.clear_default(key)
+
+	def test_many_run_outs_do_not_slow_the_floor(self):
+		row = frappe._dict(item_code="PREP-PATTY", item_name="Patty", actual_qty=0, stocked_at=now_datetime())
+		database = frappe.db.__class__
+		run = database.sql
+
+		def queries(count):
+			with (
+				patch.object(sold_out, "_ran_out", return_value=[row] * count),
+				patch.object(database, "sql", autospec=True, side_effect=run) as sql,
+			):
+				self.assertEqual(len(sold_out.prep_suggestions()), count)
+				return sql.call_count
+
+		queries(1)  # what is cached is cached
+		# Every screen asks for this again and again: the recipes are read once, not per dish and ingredient.
+		self.assertLessEqual(queries(6) - queries(1), 10)
 
 	def test_marking_only_ticked_dishes_and_prepping_from_the_run_out(self):
 		prep = "PREP-PATTY"

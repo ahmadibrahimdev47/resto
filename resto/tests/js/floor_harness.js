@@ -70,7 +70,13 @@ function load(server, printer = () => true) {
 			ui: { Dialog },
 			realtime: { on: () => {} },
 			datetime: { now_datetime: () => "2026-11-25 20:00:00", str_to_user: (s) => s, str_to_obj: (s) => new Date(String(s).replace(" ", "T")) },
-			msgprint: (m) => seen.msgs.push(typeof m === "string" ? m : m.message),
+			msgprint: (m) => {
+				seen.msgs.push(typeof m === "string" ? m : m.message);
+				// One window, as in Frappe: what is told while it is open is added to it.
+				ctx.frappe.msg_dialog = ctx.frappe.msg_dialog || { text: "", msg_area: { text: () => ctx.frappe.msg_dialog.text } };
+				ctx.frappe.msg_dialog.text += seen.msgs.at(-1);
+			},
+			hide_msgprint: () => ctx.frappe.msg_dialog && (ctx.frappe.msg_dialog.text = ""),
 			show_alert: (m) => seen.alerts.push(m.message || m),
 			call: (opts) => {
 				seen.calls.push({ method: opts.method.split(".").pop(), args: opts.args });
@@ -108,7 +114,8 @@ function load(server, printer = () => true) {
 		floor.drain = () => Promise.resolve();
 	};
 	const confirm_all = () => (ctx.frappe.confirm = (message, ok) => ok());
-	return { floor, outbox, set_outbox, round_money, sys_round, best_offer, set_offers, set_hints, combo_pick, seen, done, confirm_all };
+	const close_msg = () => ctx.frappe.hide_msgprint();
+	return { close_msg, floor, outbox, set_outbox, round_money, sys_round, best_offer, set_offers, set_hints, combo_pick, seen, done, confirm_all };
 }
 
 
