@@ -81,6 +81,8 @@ def _load():
 			"get_percent", "set_price", "max_sets", "on_discounted", "combo_price", "image", *DAYS,
 		],
 	):
+		if o.offer_type == "Coupon":
+			continue  # on an order by its code only (resto.resto.coupons); never sent to a screen
 		items, groups = _dishes(o.name, "items")
 		kind = KINDS.get(o.offer_type, "dish")
 		get_items, get_groups = _dishes(o.name, "get_items") if kind == "get" else ([], [])

@@ -48,6 +48,7 @@
   "discount_percentage",
   "discount_amount",
   "discount_reason",
+  "coupon",
   "column_break_5",
   "service_charge_percent",
   "delivery_fee",
@@ -292,6 +293,15 @@
    "fieldname": "discount_reason",
    "fieldtype": "Data",
    "label": "Discount Reason"
+  },
+  {
+   "fieldname": "coupon",
+   "fieldtype": "Link",
+   "options": "Resto Offer",
+   "label": "Coupon",
+   "read_only": 1,
+   "no_copy": 1,
+   "search_index": 1
   },
   {
    "fieldname": "column_break_5",
@@ -596,7 +606,7 @@
  "is_submittable": 0,
  "istable": 0,
  "links": [],
- "modified": "2026-12-12 06:00:00.000000",
+ "modified": "2026-12-12 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Order",

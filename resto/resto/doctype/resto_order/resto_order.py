@@ -5,7 +5,7 @@ from frappe import _
 from frappe.model.document import Document
 from frappe.utils import cint, flt, now_datetime
 
-from resto.resto import delivery, open_price, pricing, set_offers, sides
+from resto.resto import coupons, delivery, open_price, pricing, set_offers, sides
 from resto.resto.utils import CASHIER, MANAGER, WAITER, get_settings, has_role
 
 ACTIVE = ("Open", "Bill Requested")
@@ -18,6 +18,7 @@ LOCKED_LINE_FIELDS = ("item_code", "qty", "rate", "modifiers_amount", "modifiers
 SERVER_HEADER_FIELDS = (
 	"usual_delivery_fee",
 	"delivery_fee_by",
+	"coupon",
 	"status",
 	"opened_at",
 	"closed_at",
@@ -386,6 +387,7 @@ class RestoOrder(Document):
 		self.total_qty = total_qty
 		self.net_total = flt(net_total, self.precision("net_total"))
 
+		coupons.work_out(self)  # D-367
 		if flt(self.discount_percentage) < 0 or flt(self.discount_percentage) > 100:
 			frappe.throw(_("Discount % must be between 0 and 100"))
 		if flt(self.discount_percentage):
@@ -402,8 +404,9 @@ class RestoOrder(Document):
 	def validate_discount(self):
 		"""Check the discount against the user's limit whenever it grows: a new discount, or the
 		same discount on fewer items (removed lines, or a part already paid)."""
-		if not flt(self.discount_amount) or self.flags.resto_billing:
-			# Settling or cancelling an invoice does not change the discount.
+		if self.get("coupon") or not flt(self.discount_amount) or self.flags.resto_billing:
+			# A coupon's discount was set ahead by the manager (D-367), and settling or cancelling an
+			# invoice does not change the discount.
 			return
 		# The reason is optional (D-274): kept when given, blank in the control report when not.
 		base, discount = discount_base(self)

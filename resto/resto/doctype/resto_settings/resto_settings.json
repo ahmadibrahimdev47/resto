@@ -116,6 +116,7 @@
   "time_offers",
   "quantity_offers",
   "combos",
+  "coupons",
   "open_price_items",
   "printing_section",
   "cashier_print_method",
@@ -861,6 +862,13 @@
    "description": "Some dishes for one price, each from its own choices: a sandwich, a side and a drink. On the menu as a card of their own."
   },
   {
+   "fieldname": "coupons",
+   "fieldtype": "Check",
+   "default": "1",
+   "label": "Coupons",
+   "description": "A code typed on the order or at the payment gives its discount: an offer of the type Coupon."
+  },
+  {
    "fieldname": "open_price_items",
    "fieldtype": "Check",
    "default": "0",
@@ -964,7 +972,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 08:00:00.000000",
+ "modified": "2026-12-12 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

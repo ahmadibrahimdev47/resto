@@ -275,6 +275,7 @@ def build_invoice(order, lines=None, customer=None):
 		{
 			"resto_order": order.name,
 			"resto_order_type": order.order_type,
+			"resto_coupon": order.get("coupon") if discount else None,  # D-367
 			"resto_table": order.resto_table,
 			"resto_offline_no": offline.numbers_of(order),
 			"resto_waiter": order.waiter,
@@ -480,6 +481,7 @@ def bill_preview(order, lines=None, customer=None):
 		],
 		"total": flt(si.total),
 		"discount": flt(si.discount_amount),
+		"coupon": si.get("resto_coupon"),
 		"net_total": flt(si.net_total),
 		"service": service,
 		"taxes": taxes,

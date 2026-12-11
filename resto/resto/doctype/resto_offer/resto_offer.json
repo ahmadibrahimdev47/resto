@@ -16,6 +16,16 @@
   "discount_type",
   "discount_percentage",
   "offer_price",
+  "coupon_section",
+  "coupon_code",
+  "coupon_discount",
+  "coupon_amount",
+  "max_discount",
+  "min_total",
+  "column_break_coupon",
+  "max_uses",
+  "max_uses_per_customer",
+  "coupon_on_discounted",
   "quantity_section",
   "buy_qty",
   "set_price",
@@ -78,12 +88,12 @@
    "fieldname": "offer_type",
    "fieldtype": "Select",
    "label": "Offer Type",
-   "options": "Dish Discount\nBuy and Get\nAny Quantity for a Price\nDiscount on a Quantity\nCombo",
+   "options": "Dish Discount\nBuy and Get\nAny Quantity for a Price\nDiscount on a Quantity\nCombo\nCoupon",
    "default": "Dish Discount",
    "reqd": 1,
    "in_list_view": 1,
    "in_standard_filter": 1,
-   "description": "Dish Discount: each dish by itself. Buy and Get: buy 3, the fourth free or cheaper. Any Quantity for a Price: any 3 for 100. Discount on a Quantity: from 3 dishes up, a % off them. Combo: a sandwich, a side and a drink for one price, each from its choices."
+   "description": "Dish Discount: each dish by itself. Buy and Get: buy 3, the fourth free or cheaper. Any Quantity for a Price: any 3 for 100. Discount on a Quantity: from 3 dishes up, a % off them. Combo: a sandwich, a side and a drink for one price, each from its choices. Coupon: a discount on the whole order for whoever has its code."
   },
   {
    "fieldname": "column_break_top",
@@ -103,8 +113,8 @@
    "fieldname": "discount_percentage",
    "fieldtype": "Percent",
    "label": "Discount %",
-   "depends_on": "eval:((!doc.offer_type || doc.offer_type=='Dish Discount') && doc.discount_type=='Percentage') || doc.offer_type=='Discount on a Quantity'",
-   "mandatory_depends_on": "eval:((!doc.offer_type || doc.offer_type=='Dish Discount') && doc.discount_type=='Percentage') || doc.offer_type=='Discount on a Quantity'",
+   "depends_on": "eval:((!doc.offer_type || doc.offer_type=='Dish Discount') && doc.discount_type=='Percentage') || doc.offer_type=='Discount on a Quantity' || (doc.offer_type=='Coupon' && doc.coupon_discount!='Amount')",
+   "mandatory_depends_on": "eval:((!doc.offer_type || doc.offer_type=='Dish Discount') && doc.discount_type=='Percentage') || doc.offer_type=='Discount on a Quantity' || (doc.offer_type=='Coupon' && doc.coupon_discount!='Amount')",
    "in_list_view": 1
   },
   {
@@ -116,10 +126,76 @@
    "description": "The price of one dish during the offer; its priced options get the same % off. A dish already at this price or less is not changed."
   },
   {
+   "fieldname": "coupon_section",
+   "fieldtype": "Section Break",
+   "label": "Coupon",
+   "depends_on": "eval:doc.offer_type=='Coupon'"
+  },
+  {
+   "fieldname": "coupon_code",
+   "fieldtype": "Data",
+   "label": "Coupon Code",
+   "unique": 1,
+   "no_copy": 1,
+   "permlevel": 1,
+   "mandatory_depends_on": "eval:doc.offer_type=='Coupon'",
+   "description": "What the guest says or shows. Small and capital letters and spaces make no difference. Only a manager sees it here."
+  },
+  {
+   "fieldname": "coupon_discount",
+   "fieldtype": "Select",
+   "label": "Coupon Discount",
+   "options": "Percentage\nAmount",
+   "default": "Percentage"
+  },
+  {
+   "fieldname": "coupon_amount",
+   "fieldtype": "Currency",
+   "label": "Discount Amount",
+   "depends_on": "eval:doc.coupon_discount=='Amount'",
+   "mandatory_depends_on": "eval:doc.offer_type=='Coupon' && doc.coupon_discount=='Amount'"
+  },
+  {
+   "fieldname": "max_discount",
+   "fieldtype": "Currency",
+   "label": "Most It Takes Off",
+   "depends_on": "eval:doc.coupon_discount!='Amount'",
+   "description": "Empty: no limit."
+  },
+  {
+   "fieldname": "min_total",
+   "fieldtype": "Currency",
+   "label": "Orders Of at Least",
+   "description": "The order's dishes, before the service, the delivery fee and the tax. Empty: any order."
+  },
+  {
+   "fieldname": "column_break_coupon",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "max_uses",
+   "fieldtype": "Int",
+   "label": "Number of Uses",
+   "description": "Empty or 0: no limit. A cancelled order gives its use back."
+  },
+  {
+   "fieldname": "max_uses_per_customer",
+   "fieldtype": "Int",
+   "label": "Uses per Customer",
+   "description": "Empty or 0: no limit. With a number, the order needs its customer or their phone."
+  },
+  {
+   "fieldname": "coupon_on_discounted",
+   "fieldtype": "Check",
+   "default": "0",
+   "label": "On Discounted Dishes Too",
+   "description": "Unticked, dishes that already have a discount or an offer are left out of the coupon."
+  },
+  {
    "fieldname": "quantity_section",
    "fieldtype": "Section Break",
    "label": "Quantity",
-   "depends_on": "eval:doc.offer_type && doc.offer_type!='Dish Discount' && !(doc.offer_type=='Combo')"
+   "depends_on": "eval:doc.offer_type && doc.offer_type!='Dish Discount' && !(doc.offer_type=='Combo') && !(doc.offer_type=='Coupon')"
   },
   {
    "fieldname": "buy_qty",
@@ -209,7 +285,7 @@
    "fieldtype": "Section Break",
    "label": "Dishes",
    "description": "Dishes the offer is for. In a quantity offer: the dishes the guest buys.",
-   "depends_on": "eval:!(doc.offer_type=='Combo')"
+   "depends_on": "eval:!(doc.offer_type=='Combo' || doc.offer_type=='Coupon')"
   },
   {
    "fieldname": "items",
@@ -218,7 +294,7 @@
    "options": "Resto Offer Item",
    "reqd": 0,
    "description": "A dish, or a menu group for every dish in it (and in the groups under it).",
-   "mandatory_depends_on": "eval:!(doc.offer_type=='Combo')"
+   "mandatory_depends_on": "eval:!(doc.offer_type=='Combo' || doc.offer_type=='Coupon')"
   },
   {
    "fieldname": "gifts_section",
@@ -342,7 +418,7 @@
  "is_submittable": 0,
  "istable": 0,
  "links": [],
- "modified": "2026-12-12 03:00:00.000000",
+ "modified": "2026-12-12 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Offer",
@@ -391,6 +467,18 @@
    "report": 1,
    "export": 1,
    "print": 1
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "write": 1,
+   "role": "System Manager"
+  },
+  {
+   "permlevel": 1,
+   "read": 1,
+   "write": 1,
+   "role": "Resto Manager"
   }
  ],
  "quick_entry": 0,

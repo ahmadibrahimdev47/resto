@@ -5071,7 +5071,8 @@ class RestoFloor {
 		}
 		this.$order.find(".rf-totals").html(`${this.sets_hint(o)}
 			<div class="rf-trow"><span>${__("Items Total")}</span><span class="rf-spacer"></span><span>${money(o.net_total)}</span></div>
-			${disc ? `<div class="rf-trow"><span>${__("Discount")}</span><span class="rf-spacer"></span><span dir="ltr">−${money(disc)}</span></div>` : ""}
+			${disc ? `<div class="rf-trow"><span>${__("Discount")}${o.coupon ? ` (${esc(o.coupon)})` : ""}</span><span class="rf-spacer"></span><span dir="ltr">−${money(disc)}</span></div>` : ""}
+			${o.coupon_info && o.coupon_info.short ? `<div class="rf-hintset">${esc(o.coupon_info.short)}</div>` : ""}
 			${flt(o.service_charge_percent) ? `<div class="rf-trow rf-muted"><span>${__("Service Charge")} ${o.service_charge_percent}%</span></div>` : ""}
 			${o.invoiced_total ? `<div class="rf-trow rf-muted"><span>${__("Paid So Far")}</span><span class="rf-spacer"></span><span>${money(o.invoiced_total)}</span></div>` : ""}
 			${this.packaging_row(o)}
@@ -5710,6 +5711,7 @@ class RestoFloor {
 		if (act === "more") return this.more_menu(e);
 		if (act === "note") return this.edit_info(false, "notes");
 		if (act === "discount") return this.discount();
+		if (act === "coupon") return this.coupon();
 		if (act === "customer") return this.edit_info();
 		if (act === "new_customer") return this.edit_info(true);
 	}
@@ -5746,6 +5748,7 @@ class RestoFloor {
 		}
 		acts.push(
 			[__("Discount"), () => this.action("discount"), "", __("A discount on the whole order (a percentage or an amount)")],
+			...(this.floor.coupons || o.coupon ? [[__("Coupon"), () => this.action("coupon"), "", __("The code the guest has gives its discount")]] : []),
 			dine_in
 				? [__("Guests and Customer"), () => this.action("customer"), "", __("Search for a customer or add one, and the number of guests")]
 				: [__("Customer Details"), () => this.action("customer"), "", __("Search for a customer or add one")]
@@ -6111,8 +6114,44 @@ class RestoFloor {
 		d.$wrapper.find("input").on("focus", function () { this.select && this.select(); });
 	}
 
+	// The code the guest has (D-367): the server finds its coupon and works the discount out. From the
+	// payment, it opens again with the new bill.
+	coupon(then) {
+		const o = this.order;
+		const d = new frappe.ui.Dialog({
+			title: __("Coupon"),
+			fields: [
+				...(o.coupon ? [{ fieldname: "now", fieldtype: "HTML", options: `<p>${__("On the order now: {0}", [`<b>${esc(o.coupon)}</b>`])}</p>` }] : []),
+				{ fieldname: "code", fieldtype: "Data", label: __("Coupon Code"), reqd: 1 },
+			],
+			primary_action_label: __("Apply", null, "Resto Coupon"),
+			primary_action: (v) => save(v.code),
+		});
+		const save = async (code) => {
+			if (d._busy) return;
+			d._busy = true;
+			try {
+				if (!(await this.settled())) return;
+				await call("set_coupon", { order: o.name, code }, true);
+				d.hide();
+				await this.load_order(o.name);
+				if (then && this.order && this.order.name === o.name) then();
+			} catch (e) {
+				// refused: the message says why, and the code stays to be corrected
+			} finally {
+				d._busy = false;
+			}
+		};
+		if (o.coupon) {
+			d.set_secondary_action_label(__("Take Off the Coupon"));
+			d.set_secondary_action(() => save(""));
+		}
+		d.show();
+	}
+
 	discount() {
 		const o = this.order;
+		if (o.coupon) return frappe.msgprint(__("The order has the coupon {0}: take it off before giving another discount", [esc(o.coupon)]));
 		frappe.prompt(
 			[
 				{ fieldname: "percentage", fieldtype: "Percent", label: __("Discount %"), default: o.discount_percentage },
@@ -6322,6 +6361,8 @@ class RestoFloor {
 		// A dine-in table stays taken once paid until it is freed (D-294): «Pay» (Enter) keeps it, the
 		// guests may still be waiting for a dish; «Pay and Free the Table» frees it with the payment.
 		const free_btn = o.order_type === "Dine In" && !!o.resto_table && !lines;
+		// A coupon goes on before any part is paid (D-367).
+		const with_coupon = !lines && !flt(o.invoiced_total) && (this.floor.coupons || o.coupon);
 		const P = cint((frappe.boot.sysdefaults || {}).currency_precision) || 2;
 		const EPS = 0.5 / 10 ** P;
 		const round = (v) => flt(v, P);
@@ -6391,7 +6432,7 @@ class RestoFloor {
 						<span class="rf-spacer"></span>
 						<div class="rf-totals rf-ptot">
 							<div class="rf-trow"><span>${__("Items Total")}</span><span class="rf-spacer"></span><span>${money(bill.total)}</span></div>
-							${bill.discount ? `<div class="rf-trow"><span>${__("Discount")}</span><span class="rf-spacer"></span><span dir="ltr">−${money(bill.discount)}</span></div>` : ""}
+							${bill.discount ? `<div class="rf-trow"><span>${__("Discount")}${bill.coupon ? ` (${esc(bill.coupon)})` : ""}</span><span class="rf-spacer"></span><span dir="ltr">−${money(bill.discount)}</span></div>` : ""}
 							${taxes}
 							${bill.rounding_adjustment ? `<div class="rf-trow"><span>${__("Rounding")}</span><span class="rf-spacer"></span><span>${money(bill.rounding_adjustment)}</span></div>` : ""}
 							<div class="rf-grand"><b>${__("To Pay")}</b><span class="rf-spacer"></span><b class="rf-gv">${money(payable)}</b></div>
@@ -6429,7 +6470,7 @@ class RestoFloor {
 						<button class="rf-btn rf-lg" data-p="exact"><span>${__("Exact Amount in Cash")}</span><kbd dir="ltr">Enter</kbd></button>
 						<button class="rf-btn rf-btn-p rf-lg rf-pdone" data-p="done"></button>
 					</div>
-					${free_btn || !lines ? `<div class="rf-pmore">${free_btn ? `<button class="rf-btn rf-pfree" data-p="done_free">${ICON.served}<span>${__("Pay and Free the Table")}</span></button>` : ""}${lines ? "" : `<button class="rf-btn rf-psplit" data-p="split">${__("Split by Items")}</button>`}</div>` : ""}
+					${free_btn || !lines ? `<div class="rf-pmore">${free_btn ? `<button class="rf-btn rf-pfree" data-p="done_free">${ICON.served}<span>${__("Pay and Free the Table")}</span></button>` : ""}${lines ? "" : `<button class="rf-btn rf-psplit" data-p="split">${__("Split by Items")}</button>`}${with_coupon ? `<button class="rf-btn rf-psplit" data-p="coupon">${o.coupon ? __("Change the Coupon") : __("Coupon")}</button>` : ""}</div>` : ""}
 					</div>
 				</section>
 			</div>`);
@@ -6606,6 +6647,7 @@ class RestoFloor {
 			if (busy()) return;
 			d.hide();
 			if (p === "split") return this.split();
+			if (p === "coupon") return this.coupon(() => this.pay());
 			// A part of the order: its customer is this bill's only (D-322); the whole bill: the order's.
 			if (bill.per_bill) return this.bill_customer_dialog(lines, bill, p === "register");
 			if (p === "customer") return this.edit_info();

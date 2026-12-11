@@ -14,12 +14,17 @@ class RestoOffer(Document):
 
 	def validate(self):
 		self.offer_type = self.offer_type or "Dish Discount"
-		by_dish = self.offer_type not in KINDS
+		is_coupon = self.offer_type == "Coupon"
+		by_dish = self.offer_type not in KINDS and not is_coupon
 		if (self.offer_type == "Discount on a Quantity" or (by_dish and self.discount_type == "Percentage")) and not 0 < flt(self.discount_percentage) <= 100:
 			frappe.throw(_("Discount % must be more than 0 and at most 100"))
+		if is_coupon:
+			self.validate_coupon()
+		else:
+			self.coupon_code = None
 		if self.offer_type == "Combo":
 			self.validate_combo()
-		elif not by_dish:
+		elif not by_dish and not is_coupon:
 			self.validate_quantity()
 		if by_dish and self.discount_type == "Offer Price" and flt(self.offer_price) < 0:
 			frappe.throw(_("The offer price cannot be below zero"))
@@ -49,6 +54,27 @@ class RestoOffer(Document):
 				frappe.throw(_("Discount % must be more than 0 and at most 100"))
 		if self.offer_type == "Any Quantity for a Price" and flt(self.set_price) <= 0:
 			frappe.throw(_("Enter the price of the dishes together"))
+
+	def validate_coupon(self):
+		"""D-367: its code, and what it takes off."""
+		from resto.resto.coupons import code_of
+
+		self.set("items", [])
+		self.coupon_code = code_of(self.coupon_code)
+		if len(self.coupon_code) < 3:
+			frappe.throw(_("The coupon's code is 3 letters or digits at least"))
+		other = frappe.db.get_value("Resto Offer", {"coupon_code": self.coupon_code, "name": ("!=", self.name or "")}, "name")
+		if other:
+			frappe.throw(_("The code {0} belongs to the coupon {1}").format(frappe.bold(self.coupon_code), frappe.bold(other)))
+		self.coupon_discount = self.coupon_discount or "Percentage"
+		if self.coupon_discount == "Amount":
+			if flt(self.coupon_amount) <= 0:
+				frappe.throw(_("Enter the amount the coupon takes off"))
+		elif not 0 < flt(self.discount_percentage) <= 100:
+			frappe.throw(_("Discount % must be more than 0 and at most 100"))
+		for field in ("max_discount", "min_total", "max_uses", "max_uses_per_customer"):
+			if flt(self.get(field)) < 0:
+				frappe.throw(_("{0} cannot be below zero").format(_(self.meta.get_label(field))))
 
 	def validate_combo(self):
 		"""D-364: its price, and for each choice the dishes to pick from and how many."""

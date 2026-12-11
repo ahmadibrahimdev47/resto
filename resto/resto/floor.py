@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, nowdate
 
-from resto.resto import approval, billing, combos, delivery, kitchen, offers, open_price, packaging, pricing, printing, shift, sides, sold_out
+from resto.resto import approval, billing, combos, coupons, delivery, kitchen, offers, open_price, packaging, pricing, printing, shift, sides, sold_out
 from resto.resto.doctype.resto_modifier_group.resto_modifier_group import groups_for_item
 from resto.resto.doctype.resto_order.resto_order import ACTIVE, default_service_percent, discount_limit
 from resto.resto.utils import (
@@ -242,6 +242,7 @@ def get_floor():
 			t: default_service_percent(settings, t) for t in ("Dine In", "Takeaway", "Delivery")
 		},
 		"delivery_fee": flt(settings.delivery_fee),
+		"coupons": coupons.on_floor(settings),  # D-367
 		# The areas with their fees (D-365), and whether another fee needs a manager's PIN.
 		"delivery_zones": delivery.zones(settings),
 		"delivery_fee_approval": int(bool(cint(settings.get("delivery_fee_approval")) and approval.pin_needed())),
@@ -525,6 +526,7 @@ def _order_view(doc):
 	data = doc.as_dict()
 	data["waiter_name"] = frappe.utils.get_fullname(doc.waiter) if doc.waiter else ""
 	data["invoiced_total"] = doc.invoiced_total()
+	data["coupon_info"] = coupons.info(doc)
 	# Which unsent lines can have their sides changed (Restaurant Settings and the dish's recipe).
 	data["sides_enabled"] = int(sides.enabled())
 	# Whether each sent line's kitchen ticket is on paper yet, for its status on the floor.
@@ -1539,7 +1541,7 @@ def merge_orders(target, source):
 		frappe.throw(_("Orders with a paid part cannot be merged"))
 	if src.company != tgt.company or src.pos_profile != tgt.pos_profile:
 		frappe.throw(_("Orders of different POS Profiles cannot be merged"))
-	if flt(src.discount_amount):
+	if flt(src.discount_amount) or src.get("coupon"):
 		# The merged order keeps only its own discount; nothing may disappear silently.
 		frappe.throw(_("Order {0} has a discount; remove it or give it on this order before merging").format(src.name))
 
@@ -1581,9 +1583,24 @@ def apply_discount(order, percentage=0, amount=0, reason=None, approver=None, pi
 	# Above the waiter's or cashier's limit (Resto Settings) a manager's PIN approves it (D-204),
 	# checked where the limit is (Resto Order.validate_discount).
 	doc.flags.resto_approval = {"approver": approver, "pin": pin} if approver else None
+	if doc.get("coupon"):
+		frappe.throw(_("The order has the coupon {0}: take it off before giving another discount").format(frappe.bold(doc.coupon)))
 	doc.discount_percentage = flt(percentage)
 	doc.discount_amount = 0 if flt(percentage) else flt(amount)
 	doc.discount_reason = reason
+	_reopen_if_billed(doc)
+	return _save(doc).name
+
+
+@frappe.whitelist(methods=["POST"])
+def set_coupon(order, code=None):
+	"""The coupon of this code on the order (D-367), instead of the one it has; no code takes it off."""
+	require_role(WAITER, CASHIER)
+	doc = _get_order(order)
+	if coupons.code_of(code):
+		coupons.put(doc, code)
+	elif doc.get("coupon"):
+		coupons.take_off(doc)
 	_reopen_if_billed(doc)
 	return _save(doc).name
 

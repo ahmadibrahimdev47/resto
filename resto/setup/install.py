@@ -236,6 +236,18 @@ SALES_INVOICE_FIELDS = {
 			"no_copy": 1,
 		},
 		{
+			# The coupon that gave the bill its discount (D-367).
+			"fieldname": "resto_coupon",
+			"fieldtype": "Link",
+			"options": "Resto Offer",
+			"label": "Coupon",
+			"insert_after": "resto_table",
+			"read_only": 1,
+			"no_copy": 1,
+			"print_hide": 1,
+			"search_index": 1,
+		},
+		{
 			# The number on the papers of an order made with no connection (D-362).
 			"fieldname": "resto_offline_no",
 			"fieldtype": "Data",
