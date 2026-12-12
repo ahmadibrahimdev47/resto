@@ -424,6 +424,73 @@ const OFFLINE_API = "resto.resto.offline.";
 // A bill paid on this device (D-377): a change of the outbox like the others, never discarded.
 const PAY_JOB = OFFLINE_API + "settle_offline";
 const is_payment = (j) => !!j && j.method === PAY_JOB;
+const to_digits = (s) =>
+	String(s || "")
+		.trim()
+		.replace(/[٠-٩]/g, (c) => String(c.charCodeAt(0) - 0x660))
+		.replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 0x6f0));
+// The lock screen's PIN with no connection (D-379): while full offline mode is on, the PIN that opened
+// this screen through the server is kept on this device as a salted PBKDF2 digest, never the PIN, so a
+// screen locked when the connection was lost still opens. The manager's approval PIN is never kept.
+// Needs a secure page (HTTPS or localhost), as the rest of the browser's cryptography does.
+const DEVICE_PIN = (() => {
+	const ROUNDS = 600000;
+	const MAX_TRIES = 5;
+	const WAIT_MS = 15 * 60000;
+	const key = () => `resto_lock_pin|${frappe.session.user}`;
+	const subtle = () => (typeof crypto !== "undefined" && crypto.subtle) || null;
+	const read = () => {
+		try {
+			const v = JSON.parse(localStorage.getItem(key()) || "null");
+			return v && v.salt && v.digest ? v : null;
+		} catch (e) {
+			return null;
+		}
+	};
+	const write = (v) => {
+		try {
+			if (v) localStorage.setItem(key(), JSON.stringify(v));
+			else localStorage.removeItem(key());
+		} catch (e) {
+			// storage off: nothing kept
+		}
+	};
+	const hex = (bytes) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+	const digest = async (pin, salt, rounds) => {
+		const k = await subtle().importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveBits"]);
+		const bytes = new Uint8Array(salt.match(/../g).map((x) => parseInt(x, 16)));
+		return hex(new Uint8Array(await subtle().deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: bytes, iterations: rounds }, k, 256)));
+	};
+	return {
+		has: () => !!(subtle() && read()),
+		drop: () => write(null),
+		async keep(pin) {
+			if (!subtle()) return;
+			try {
+				const salt = hex(crypto.getRandomValues(new Uint8Array(16)));
+				write({ salt, rounds: ROUNDS, digest: await digest(pin, salt, ROUNDS), tries: 0, until: 0 });
+			} catch (e) {
+				// not kept: the PIN is checked on the server only
+			}
+		},
+		// {ok} or {message}; five wrong tries, then a wait, as on the server.
+		async check(pin) {
+			const v = read();
+			if (!v || !subtle()) return null;
+			if (Date.now() < cint(v.until)) {
+				return { ok: 0, message: __("Too many wrong tries: wait {0}, or until the connection is back.", [dur(Math.ceil((v.until - Date.now()) / 60000))], "Resto Offline") };
+			}
+			// Counted before it is checked, so a reload in between gives no extra try.
+			const tries = cint(v.tries) + 1;
+			write(tries >= MAX_TRIES ? { ...v, tries: 0, until: Date.now() + WAIT_MS } : { ...v, tries });
+			if ((await digest(pin, v.salt, v.rounds)) === v.digest) {
+				write({ ...v, tries: 0, until: 0 });
+				return { ok: 1 };
+			}
+			return { ok: 0, message: __("Wrong PIN ({0} of {1} tries)", [tries, MAX_TRIES]) };
+		},
+	};
+})();
 const temp_label = (o) => __("Temporary {0}", [esc(o.offline_no || "")], "Resto Offline");
 
 // Offers (D-361), worked out as resto.resto.offers does: the dish's tag on the menu and its price
@@ -783,8 +850,8 @@ class RestoFloor {
 		const s = this.floor && this.floor.shift;
 		if (s && s.shift && s.since) $(this.page.body).find(".rf-shift-t").text(__("Shift open for {0}", [dur(minutes_since(s.since))]));
 		// Left untouched (Resto Settings "Lock the Floor Screen After"): it locks itself. Not in the
-		// middle of a payment, and not while it could not be opened again (offline: the PIN is checked
-		// on the server) or while changes wait to be sent.
+		// middle of a payment, and not while it could not be opened again (offline, with no PIN kept on
+		// this device) or while changes wait to be sent.
 		if (!this._locked && !this._paying && !this._settling && this.lock_stored()) return this.show_lock();
 		const m = this.floor && this.floor.screen_lock && cint(this.floor.lock_after_minutes);
 		let last = this._last_act;
@@ -794,7 +861,7 @@ class RestoFloor {
 			// this tab's own time only
 		}
 		const idle = Date.now() - last > m * 60000;
-		if (m && idle && this.floor.has_pin && !this._locked && !this._settling && !this._paying && !this.offline && !outbox().length && $(this.wrapper).is(":visible")) {
+		if (m && idle && this.floor.has_pin && !this._locked && !this._settling && !this._paying && (this.offline ? this.can_unlock_here() : !outbox().length) && $(this.wrapper).is(":visible")) {
 			this.lock();
 		}
 	}
@@ -846,6 +913,8 @@ class RestoFloor {
 		if (this.offline) this.set_offline(false);
 		// Kept on the device for full offline mode (D-360), then this device's temporary orders on it.
 		this.keep_snapshot(floor);
+		// Full offline mode off, or the PIN taken away: none stays on this device.
+		if (!floor.full_offline || !floor.has_pin) DEVICE_PIN.drop();
 		this.keep_orders(floor);
 		this.apply_temps();
 		// The lock turned off in Resto Settings: a screen locked before opens.
@@ -953,7 +1022,12 @@ class RestoFloor {
 				await frappe.xcall("resto.resto.approval.set_my_pin", { pin: v.pin, password: v.password, kind });
 				d.hide();
 				frappe.show_alert({ message: __("Your PIN is saved"), indicator: "green" });
-				if (this.floor && kind === "lock") this.floor.has_pin = 1;
+				if (kind === "lock") {
+					// The old one no longer opens this device with no connection.
+					if (this.floor && this.floor.full_offline) await DEVICE_PIN.keep(to_digits(v.pin));
+					else DEVICE_PIN.drop();
+					if (this.floor) this.floor.has_pin = 1;
+				}
 				if (then_lock) this.lock();
 			},
 		});
@@ -980,13 +1054,22 @@ class RestoFloor {
 		}
 	}
 
+	// Locked with no connection, it opens again on this device (D-379).
+	can_unlock_here() {
+		return !!(this.floor && this.floor.full_offline && DEVICE_PIN.has());
+	}
+
 	async lock() {
 		if (this._locked || !this.floor || !this.floor.screen_lock) return;
 		if (!this.floor.has_pin) return this.set_my_pin("lock", true);
-		if (this.offline || navigator.onLine === false) {
+		const away = this.offline || navigator.onLine === false;
+		if (away && !this.can_unlock_here()) {
 			return tell_once(__("Not connected: the screen locks when the connection is back (its PIN is checked on the server)."));
 		}
-		if (!(await this.settled()) || this._locked) return;
+		// With no connection the changes stay on this device under the lock.
+		if (away) await this.flush_taps(false);
+		else if (!(await this.settled())) return;
+		if (this._locked) return;
 		try {
 			localStorage.setItem(this.lock_key(), frappe.csrf_token || "1"); // a reload keeps it locked
 		} catch (e) {
@@ -1058,16 +1141,13 @@ class RestoFloor {
 			say(__("Checking…"));
 			let r;
 			try {
-				r = await Promise.race([
-					frappe.xcall("resto.resto.approval.unlock", { pin }),
-					new Promise((_, no) => setTimeout(() => no({ timeout: true }), 15000)),
-				]);
+				r = await this.check_lock_pin(pin);
 			} catch (e) {
 				busy = false;
 				pin = "";
 				draw();
 				return say(
-					navigator.onLine === false || (e && e.timeout)
+					navigator.onLine === false || (e && e.network && !cint(e.status))
 						? __("The PIN is checked on the server: try again when connected.")
 						: __("The PIN could not be checked. Try again, or Switch User.")
 				);
@@ -1146,6 +1226,28 @@ class RestoFloor {
 		$l.find(".rf-lockbox").attr("tabindex", -1).trigger("focus");
 	}
 
+	// The PIN checked on the server. With no answer from it, against the one kept on this device
+	// (D-379); an answer (a wrong PIN, a session ended) always stands.
+	async check_lock_pin(pin) {
+		const here = () => (this.can_unlock_here() ? DEVICE_PIN.check(pin) : null);
+		if (this.offline) {
+			const r = await here();
+			if (r) return r;
+		}
+		let r;
+		try {
+			r = await call("resto.resto.approval.unlock", { pin }, false, 15000);
+		} catch (e) {
+			const away = e && e.network && (!cint(e.status) || server_busy(e));
+			const kept = away ? await here() : null;
+			if (kept) return kept;
+			throw e;
+		}
+		if (r && r.ok && this.floor && this.floor.full_offline) await DEVICE_PIN.keep(pin);
+		if (r && r.logout) DEVICE_PIN.drop();
+		return r;
+	}
+
 	unlock_done() {
 		this._locked = false;
 		this._last_act = Date.now();
@@ -1204,7 +1306,8 @@ class RestoFloor {
 			}
 			// The pages kept for a screen opened with no connection were this user's (D-360).
 			try {
-				if (window.caches) await window.caches.delete("resto-offline-v1");
+				DEVICE_PIN.drop();
+				if (window.caches) for (const name of await window.caches.keys()) if (name.startsWith("resto-offline-")) await window.caches.delete(name);
 			} catch (e) {
 				// none kept
 			}
@@ -2551,7 +2654,8 @@ class RestoFloor {
 			const link = (this._ck_links || [])[cint($(e.currentTarget).attr("data-ck-link"))];
 			if (!link) return;
 			d.hide();
-			if (link.page) frappe.set_route(link.page);
+			if (link.review) this.offline_review();
+			else if (link.page) frappe.set_route(link.page);
 			else if (link.report) frappe.set_route("query-report", link.report, link.filters);
 			else if (link.list) {
 				frappe.route_options = link.filters;
@@ -4562,7 +4666,7 @@ class RestoFloor {
 			return `<li class="rf-offrow"><div><b>${esc(__(r.status, null, "Resto Offline"))}</b> · ${what}${temp} · ${fmt(r.made_at)}${r.user_name ? ` · ${esc(r.user_name)}` : ""}</div>${r.message ? `<div class="text-muted" style="white-space:pre-line">${esc(r.message)}</div>` : ""}<div>${btns}</div></li>`;
 		};
 		const server = data
-			? `<h5>${__("Needs a look", null, "Resto Offline")} · ${data.open.length}</h5>${data.open.length ? `<ul>${data.open.map((r) => row(r, true)).join("")}</ul>` : `<p class="text-muted">${__("Nothing to look at.", null, "Resto Offline")}</p>`}<details><summary>${__("Saved", null, "Resto Offline")} · ${data.done.length}</summary><ul>${data.done.map((r) => row(r, false)).join("")}</ul></details>`
+			? `<h5>${__("Needs a look", null, "Resto Offline")} · ${data.open.length}</h5>${data.open.filter((r) => r.kind === "Payment" && r.retry && r.user === frappe.session.user).length > 1 ? `<p><button class="btn btn-xs btn-primary" data-bill-again>${__("Bill All My Payments Again", null, "Resto Offline")}</button></p>` : ""}${data.open.length ? `<ul>${data.open.map((r) => row(r, true)).join("")}</ul>` : `<p class="text-muted">${__("Nothing to look at.", null, "Resto Offline")}</p>`}<details><summary>${__("Saved", null, "Resto Offline")} · ${data.done.length}</summary><ul>${data.done.map((r) => row(r, false)).join("")}</ul></details>`
 			: `<p class="text-muted">${__("No connection: what the server saved shows once it answers.", null, "Resto Offline")}</p>`;
 		const d = new frappe.ui.Dialog({ title: __("After the Connection Was Lost", null, "Resto Offline"), size: "large", fields: [{ fieldname: "html", fieldtype: "HTML" }] });
 		d.fields_dict.html.$wrapper.html(`<div class="rf-offrev">${local}${server}</div>`);
@@ -4575,6 +4679,13 @@ class RestoFloor {
 			await call(OFFLINE_API + "mark_fixed", { name: $(e.currentTarget).attr("data-fixed") }, true);
 			d.hide();
 			this.offline_review();
+		});
+		$w.on("click", "[data-bill-again]", async () => {
+			const r = await call(OFFLINE_API + "bill_again", {}, true);
+			frappe.show_alert({ message: __("{0} billed, {1} still listed", [r.billed, r.left], "Resto Offline"), indicator: r.left ? "orange" : "green" }, 8);
+			d.hide();
+			this.offline_review();
+			this.refresh();
 		});
 		$w.on("click", "[data-retry]", async (e) => {
 			await call(OFFLINE_API + "retry", { name: $(e.currentTarget).attr("data-retry") }, true);

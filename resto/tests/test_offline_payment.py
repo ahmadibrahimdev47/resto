@@ -141,6 +141,40 @@ class TestOfflinePayment(IntegrationTestCase):
 		cash = next(x for x in shift.compute(frappe.get_doc("Resto Shift", name))["rows"] if x["mode_of_payment"] == "Cash")
 		self.assertEqual(flt(cash["expected_amount"]), flt(100 + due, 2))
 
+	def test_all_of_a_cashiers_payments_are_billed_again(self):
+		mine, other = [self.made(), self.made()], self.made()
+		frappe.db.sql("update `tabResto Shift` set status = 'Closed' where status = 'Open'")
+		self.settings(require_pos_shift=1)
+		_ref, r = self.pay(other, self.payable(other))
+		self.assertEqual(r["review"], 1)
+		frappe.set_user(CASHIER)
+		refs = [self.pay(o, self.payable(o))[0] for o in mine]
+		self.assertEqual(offline.bill_again(), {"billed": 0, "left": 2})
+		# Older than the days the review goes back to, money is still listed.
+		frappe.db.set_value("Resto Offline Log", refs[0], "creation", add_to_date(now_datetime(), days=-9), update_modified=False)
+		self.assertIn(refs[0], [x.name for x in offline.review()["open"]])
+		shift.open_shift(json.dumps({"Cash": 0}))
+		self.assertEqual(offline.bill_again(), {"billed": 2, "left": 0})
+		self.assertEqual([self.log(x).status for x in refs], ["Fixed", "Fixed"])
+		self.assertEqual(self.invoices(other), [], "another's drawer")
+
+	def test_the_shift_checklist_names_the_money_not_billed(self):
+		kept = frappe.db.get_single_value("Resto Settings", "shift_checklist")
+		self.addCleanup(lambda: self.settings(shift_checklist=kept))
+		self.settings(shift_checklist=1)
+		frappe.db.sql("update `tabResto Shift` set status = 'Closed' where status = 'Open'")
+		order = self.made(qty=1)
+		due = self.payable(order)
+		frappe.set_user(CASHIER)
+		shift.open_shift(json.dumps({"Cash": 0}))
+		line = lambda: next(x for x in shift.close_checklist()["lines"] if x["key"] == "offline_payments")  # noqa: E731
+		self.assertEqual((line()["ok"], line()["link"]), (1, None))
+		ref, r = self.pay(order, due + 5)
+		self.assertEqual(r["review"], 1)
+		self.assertEqual((line()["ok"], line()["count"], line()["link"]), (0, 1, {"review": 1}))
+		offline.mark_fixed(ref)
+		self.assertEqual(line()["ok"], 1)
+
 	def test_a_dish_whose_ticket_was_refused_is_not_cooked_again(self):
 		order = self.made(send=False)
 		ref, r = self.pay(order, self.payable(order))

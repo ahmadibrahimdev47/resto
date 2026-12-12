@@ -408,6 +408,24 @@ def _bill(order, payments, expected, request_id, free_table=0):
 		frappe.flags.resto_paid_offline = kept
 
 
+def _try_bill(order, args, request_id):
+	"""(invoice, None), or (None, why) with nothing of the bill left behind."""
+	told = len(frappe.message_log)
+	frappe.db.savepoint("resto_offline_payment")
+	try:
+		return _bill(order, args.get("payments") or [], args.get("expected"), request_id, args.get("free_table")), None
+	except (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+		raise  # not billed and not logged: the device sends it again
+	except Exception as e:
+		frappe.db.rollback(save_point="resto_offline_payment")
+		# Nothing of the bill that was undone is printed or announced.
+		frappe.db.after_commit.reset()
+		frappe.local.message_log = frappe.message_log[:told]
+		if not isinstance(e, frappe.ValidationError | frappe.PermissionError):
+			frappe.log_error(title=_("Offline payment {0} was not billed").format(request_id))
+		return None, frappe.utils.strip_html(str(e))[:1000] or type(e).__name__
+
+
 @frappe.whitelist(methods=["POST"])
 def settle_offline(
 	order, payments, expected, request_id, free_table=0, paid_at=None, device=None, temp_no=None, view=0, op=None
@@ -461,25 +479,15 @@ def settle_offline(
 		if done:
 			return done
 		raise
-	told = len(frappe.message_log)
-	frappe.db.savepoint("resto_offline_payment")
-	try:
-		if not real:
-			frappe.throw(_("The order {0} is not on the server").format(order))
-		invoice = _bill(real, payments, expected, request_id, free_table)
-	except (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
-		raise  # not billed and not logged: the device sends it again
-	except Exception as e:
-		frappe.db.rollback(save_point="resto_offline_payment")
-		# Nothing of the bill that was undone is printed or announced.
-		frappe.db.after_commit.reset()
-		frappe.local.message_log = frappe.message_log[:told]
-		if not isinstance(e, frappe.ValidationError | frappe.PermissionError):
-			frappe.log_error(title=_("Offline payment {0} was not billed").format(request_id))
-		why = frappe.utils.strip_html(str(e))[:1000] or type(e).__name__
+	if real:
+		args = {"payments": payments, "expected": expected, "free_table": free_table}
+		invoice, why = _try_bill(real, args, request_id)
+	else:
+		invoice, why = None, _("The order {0} is not on the server").format(order)
+	if invoice:
+		log.db_set("sales_invoice", invoice, update_modified=False)
+	else:
 		log.db_set({"status": "Failed", "message": f"{paid_text}\n{why}"}, update_modified=False)
-		return _payment_answer(request_id)
-	log.db_set("sales_invoice", invoice, update_modified=False)
 	return _payment_answer(request_id)
 
 
@@ -507,6 +515,48 @@ def paid_waiting(order):
 		"user_name": frappe.utils.get_fullname(rows[0].user) if rows[0].user else "",
 		"payments": payments,
 	}
+
+
+def unbilled_payments(shift):
+	"""The payments its cashier took with no connection since the shift was opened, not billed yet."""
+	return frappe.get_all(
+		"Resto Offline Log",
+		filters={
+			"kind": "Payment",
+			"status": ("in", ("Needs Review", "Failed")),
+			"user": shift.user,
+			"made_at": (">=", shift.opening_time),
+		},
+		fields=["name", "paid_amount"],
+	)
+
+
+@frappe.whitelist(methods=["POST"])
+def bill_again():
+	"""Bill every payment this cashier took on a device that was not billed, the oldest first (the stock
+	was received, the shift is open now). Only their own: the money is in their drawer. One that still
+	cannot be billed stays listed, with its reason now."""
+	require_role(CASHIER)
+	billed, left = 0, 0
+	for row in _open_rows():
+		if row.kind != "Payment" or row.status != "Failed" or not row.resto_order or row.user != frappe.session.user:
+			continue
+		if frappe.db.get_value("Resto Order", row.resto_order, "status") not in ACTIVE:
+			continue
+		args = json.loads(row.details or "{}").get("args") or {}
+		invoice, why = _try_bill(row.resto_order, args, row.name)
+		if invoice:
+			billed += 1
+		else:
+			left += 1
+			frappe.db.set_value(
+				"Resto Offline Log",
+				row.name,
+				"message",
+				f"{_paid_text(args.get('payments') or [], args.get('expected'))}\n{why}",
+				update_modified=False,
+			)
+	return {"billed": billed, "left": left}
 
 
 def payment_billed(order, invoice):
@@ -573,10 +623,16 @@ def log_refused(op, order=None, method=None, label=None, message=None, made_at=N
 
 
 def _open_rows(days=2):
+	"""What needs a look: money not billed first, the oldest on top and however old it is; then the
+	orders and changes of the last days."""
+	fields = ["name", "status", "kind", "resto_order", "temp_no", "user", "made_at", "synced_at", "message", "details"]
+	waiting = ("in", ("Needs Review", "Failed"))
 	return frappe.get_all(
+		"Resto Offline Log", filters={"status": waiting, "kind": "Payment"}, fields=fields, order_by="made_at asc", limit=200
+	) + frappe.get_all(
 		"Resto Offline Log",
-		filters={"status": ("in", ("Needs Review", "Failed")), "creation": (">=", add_days(now_datetime(), -days))},
-		fields=["name", "status", "kind", "resto_order", "temp_no", "user", "made_at", "synced_at", "message", "details"],
+		filters={"status": waiting, "kind": ("!=", "Payment"), "creation": (">=", add_days(now_datetime(), -days))},
+		fields=fields,
 		order_by="creation desc",
 		limit=200,
 	)
@@ -584,7 +640,7 @@ def _open_rows(days=2):
 
 @frappe.whitelist()
 def review():
-	"""«مراجعة ما بعد الانقطاع»: what needs a look (the last two days), then the last saved."""
+	"""«مراجعة ما بعد الانقطاع»: what needs a look (_open_rows), then the last saved."""
 	require_role(WAITER, CASHIER, HOST)
 	rows = _open_rows()
 	done = frappe.get_all(

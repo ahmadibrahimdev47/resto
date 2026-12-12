@@ -2883,3 +2883,8 @@
 "Paid on the Device","المدفوع على الجهاز",""
 "The bill as the device worked it out and took the money for it.","الفاتورة كما حسبها الجهاز وحصّل مبلغها.",""
 "No connection: the order as this device read it {0} ago.","لا اتصال: الطلب كما قرأه هذا الجهاز منذ {0}.","Resto Offline"
+"{0} payment(s) taken with no connection and not billed: {1}","مدفوعات حُصّلت بدون اتصال ولم تُسجَّل فواتيرها: {0} بإجمالي {1}",""
+"Every payment taken with no connection was billed","سُجّلت فواتير كل المدفوعات المحصّلة بدون اتصال",""
+"Too many wrong tries: wait {0}, or until the connection is back.","محاولات خاطئة كثيرة: انتظر {0}، أو حتى عودة الاتصال.","Resto Offline"
+"Bill All My Payments Again","إعادة تسجيل فواتير مدفوعاتي كلها","Resto Offline"
+"{0} billed, {1} still listed","سُجّلت {0}، وما زالت {1} في القائمة","Resto Offline"

@@ -33,6 +33,8 @@ function load(server, printer = () => true) {
 	});
 	const ctx = {
 		console,
+		crypto: require("node:crypto").webcrypto,
+		TextEncoder,
 		setTimeout,
 		clearTimeout,
 		Promise,
@@ -115,7 +117,8 @@ function load(server, printer = () => true) {
 	};
 	const confirm_all = () => (ctx.frappe.confirm = (message, ok) => ok());
 	const close_msg = () => ctx.frappe.hide_msgprint();
-	return { close_msg, floor, outbox, set_outbox, round_money, sys_round, best_offer, set_offers, set_hints, combo_pick, seen, done, confirm_all };
+	const stored = (k) => (store.has(k) ? store.get(k) : null);
+	return { stored, close_msg, floor, outbox, set_outbox, round_money, sys_round, best_offer, set_offers, set_hints, combo_pick, seen, done, confirm_all };
 }
 
 

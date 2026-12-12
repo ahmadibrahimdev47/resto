@@ -749,6 +749,20 @@ def before_close(shift):
 		_("No other shift is open"),
 		{"list": "Resto Shift", "filters": {"status": "Open"}},
 	)
+	# Money in this drawer that no bill explains yet (D-379).
+	from resto.resto import offline
+
+	unbilled = offline.unbilled_payments(shift)
+	if unbilled or offline.full_offline_on():
+		line(
+			"offline_payments",
+			len(unbilled),
+			_("{0} payment(s) taken with no connection and not billed: {1}").format(
+				len(unbilled), frappe.format(sum(flt(r.paid_amount) for r in unbilled), "Currency")
+			),
+			_("Every payment taken with no connection was billed"),
+			{"review": 1},
+		)
 	return {"lines": lines, "todo": sum(1 for x in lines if not x["ok"]), "block_open_orders": int(_block_open_orders())}
 
 
