@@ -227,6 +227,80 @@ test("connected: the bill comes from the server; no answer to it, and it is paid
 	assert.deepEqual(asked, [false, true]);
 });
 
+// The floor as the server answers it, with one table and one takeaway open.
+const floor_answer = (marks) => ({
+	...{ full_offline: 1, can_order: 1, roles: { cashier: 1 } },
+	halls: [{ tables: [{ name: "T2", order: { name: "ORD-1", modified: marks[0] } }, { name: "T3" }] }],
+	orders: [{ name: "ORD-2", modified: marks[1] }, { name: "ORD-3", staff_meal: 1, modified: "x" }],
+});
+
+test("the open orders are kept on the cashier's device, only the changed ones read again", async () => {
+	const t = setup((method, args) =>
+		method === "open_orders" ? { message: JSON.parse(args.names).map((name) => ({ ...real({ name }), modified: "m" })) } : "ok"
+	);
+	const f = t.floor;
+	f.offline = false;
+	const asked = () => t.seen.calls.filter((c) => c.method === "open_orders").map((c) => JSON.parse(c.args.names));
+	await f.keep_orders(floor_answer(["1", "1"]));
+	assert.deepEqual(asked(), [["ORD-1", "ORD-2"]]);
+	f._kept_read = 0;
+	await f.keep_orders(floor_answer(["1", "1"]));
+	assert.equal(asked().length, 1, "nothing changed, nothing read");
+	await f.keep_orders(floor_answer(["1", "2"]));
+	assert.deepEqual(asked().at(-1), ["ORD-2"]);
+	await f.keep_orders(floor_answer(["1", "3"]));
+	assert.equal(asked().length, 2, "at most every ten seconds");
+	const left = floor_answer(["1", "2"]);
+	left.orders = [];
+	await f.keep_orders(left);
+	assert.deepEqual(Object.keys(f._kept), ["ORD-1"], "a closed order goes");
+	// A waiter's device, or full offline mode off: nothing is read.
+	f._kept = {};
+	f._kept_read = 0;
+	f.floor.roles = { waiter: 1 };
+	await f.keep_orders(floor_answer(["1", "1"]));
+	f.floor.roles = { cashier: 1 };
+	await f.keep_orders({ ...floor_answer(["1", "1"]), full_offline: 0 });
+	t.done();
+	assert.equal(asked().length, 2);
+});
+
+test("a table seated before the connection was lost is opened, added to, left, opened again and paid here", async () => {
+	const t = setup(() => 0);
+	const f = t.floor;
+	f._kept = { "ORD-1": { order: real(), mark: "1", at: Date.now() - 300000 } };
+	f.close_order = function () {
+		if (this.offline) this.keep_order(this.order);
+		this.order = null;
+	};
+	await f.load_order("ORD-1");
+	assert.equal(f.order.name, "ORD-1");
+	assert.ok(t.seen.alerts.some((a) => /5 min ago/.test(a)));
+	f.order.items.push(dish({ name: "__new_1", amount: 50, qty: 1 }));
+	await f.sync_call("add_items", { order: "ORD-1", items: [{ item_code: "SOUP", qty: 1 }] });
+	f.close_order();
+	await f.load_order("ORD-1");
+	assert.equal(f.order.items.length, 2, "what was added here is still on it");
+	pay_with(f, 150);
+	await f.action("pay");
+	t.done();
+	assert.equal(f._bill.payable, 150);
+	assert.equal(f._kept["ORD-1"], undefined);
+	assert.equal(t.outbox().at(-1).args.expected, 150);
+});
+
+test("no answer to opening an order, before the screen knew: the kept one opens; none kept, the error stands", async () => {
+	const t = setup(() => 0);
+	const f = t.floor;
+	f.offline = false;
+	f._kept = { "ORD-1": { order: real(), mark: "1", at: Date.now() } };
+	await f.load_order("ORD-1");
+	assert.equal(f.order.name, "ORD-1");
+	f.order = null;
+	await assert.rejects(f.load_order("ORD-7"));
+	t.done();
+});
+
 test("the shift is not closed over payments not billed yet", async () => {
 	const t = setup(() => 0);
 	const f = t.floor;

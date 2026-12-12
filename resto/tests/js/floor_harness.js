@@ -103,7 +103,7 @@ function load(server, printer = () => true) {
 	vm.runInContext(`${SOURCE}\nthis.__t = { RestoFloor, outbox, set_outbox, round_money, sys_round, best_offer, set_offers, set_hints, combo_pick };`, ctx);
 	const { RestoFloor, outbox, set_outbox, round_money, sys_round, best_offer, set_offers, set_hints, combo_pick } = ctx.__t;
 	const floor = Object.create(RestoFloor.prototype);
-	Object.assign(floor, { page: { body: {} }, wrapper: {}, order: null, floor: null, offline: false, _gen: 0, _temps: {}, _synced: {}, _paid_here: {} });
+	Object.assign(floor, { page: { body: {} }, wrapper: {}, order: null, floor: null, offline: false, _gen: 0, _temps: {}, _synced: {}, _paid_here: {}, _kept: {} });
 	floor.reload_lines = () => Promise.resolve();
 	floor.show_view = () => {};
 	floor.render_lines = () => {};

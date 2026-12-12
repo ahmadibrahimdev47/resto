@@ -200,6 +200,20 @@ class TestOfflinePayment(IntegrationTestCase):
 		self.settings(full_offline=0)
 		self.assertEqual(floor.get_floor()["payment_modes"], [])
 
+	def test_the_open_orders_for_the_device(self):
+		order, paid = self.made(), self.made()
+		due = self.payable(paid)
+		floor.settle(paid, json.dumps([{"mode_of_payment": "Cash", "amount": due}]), expected=due)
+		views = offline.open_orders(json.dumps([order, paid, "none"]))
+		self.assertEqual([v["name"] for v in views], [order])
+		self.assertEqual(json.dumps(views[0], default=str), json.dumps(floor.get_order(order), default=str))
+		# The floor carries when each was last changed.
+		row = next(o for o in floor.get_floor()["orders"] if o.name == order)
+		self.assertEqual(str(row.modified), str(views[0]["modified"]))
+		self.assertEqual(offline.open_orders("[]"), [])
+		frappe.set_user("kitchen@resto.test")
+		self.assertRaises(frappe.PermissionError, offline.open_orders, json.dumps([order]))
+
 	def test_only_a_cashier(self):
 		order = self.made()
 		due = self.payable(order)

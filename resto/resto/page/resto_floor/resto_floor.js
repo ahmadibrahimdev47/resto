@@ -654,6 +654,8 @@ class RestoFloor {
 		this._synced = {};
 		// Orders paid on this device and not billed on the server yet (D-377), by name.
 		this._paid_here = {};
+		// The open orders as last read, for a lost connection (D-378): {name: {order, mark, at}}.
+		this._kept = {};
 		this._temps_ready = this.load_temps();
 		this.make();
 		this.refresh();
@@ -844,6 +846,7 @@ class RestoFloor {
 		if (this.offline) this.set_offline(false);
 		// Kept on the device for full offline mode (D-360), then this device's temporary orders on it.
 		this.keep_snapshot(floor);
+		this.keep_orders(floor);
 		this.apply_temps();
 		// The lock turned off in Resto Settings: a screen locked before opens.
 		if (this._locked && !this.floor.screen_lock) this.unlock_done();
@@ -3499,7 +3502,19 @@ class RestoFloor {
 		this._load_seq = (this._load_seq || 0) + 1;
 		const seq = this._load_seq;
 		const gen = this._gen;
-		const order = await call("get_order", { order: name }, false, 20000);
+		if (this.offline) {
+			if (this.order && this.order.name === name) return; // on the screen as this device has it
+			this.keep_order(this.order);
+			if (this._kept[name]) return this.open_kept(name);
+		}
+		let order;
+		try {
+			order = await call("get_order", { order: name }, false, 20000);
+		} catch (e) {
+			if (!(e && e.network && this._kept[name] && this.can_go_offline())) throw e;
+			if (seq === this._load_seq) this.open_kept(name);
+			return;
+		}
 		// Another order was opened, or this one left, while this one was on its way.
 		if (seq !== this._load_seq) return;
 		if (!["Open", "Bill Requested"].includes(order.status)) {
@@ -3513,6 +3528,7 @@ class RestoFloor {
 		// Changed on the screen while this was on its way: the answer to that change draws it.
 		if (shown && (gen !== this._gen || this.syncing())) return;
 		this.order = order;
+		this.keep_order(order);
 		if (!this.menu) this.menu = await call("get_menu");
 		if (shown) {
 			this.$order.find(".rf-otitle").html(this.order_title(order));
@@ -3556,6 +3572,7 @@ class RestoFloor {
 		if (gen !== this._gen || this.syncing()) return;
 		const status_changed = order.status !== this.order.status;
 		this.order = order;
+		this.keep_order(order);
 		if (status_changed) this.$order.find(".rf-otitle").html(this.order_title(order));
 		this.render_lines();
 	}
@@ -3570,6 +3587,7 @@ class RestoFloor {
 		if (!["Open", "Bill Requested"].includes(view.status)) return this.load_order(view.name);
 		const status_changed = view.status !== this.order.status;
 		this.order = view;
+		this.keep_order(view);
 		if (status_changed) this.$order.find(".rf-otitle").html(this.order_title(view));
 		this.render_lines();
 	}
@@ -3651,6 +3669,7 @@ class RestoFloor {
 		const marks = { ...(temp ? { ok: 1, temp: 1 } : {}), ...(temp || this.offline ? { off: 1, at_dt: frappe.datetime.now_datetime() } : {}) };
 		set_outbox([...outbox(), { op: frappe.utils.get_random(20), method, args, label: label || "", at: Date.now(), ...marks, ...(extra || {}) }]);
 		if (temp) this.save_temps();
+		else if (this.offline && this.order && args && args.order === this.order.name) this.keep_order(this.order);
 		if (this.offline) this.set_offline(true); // the count on the bar
 		return later ? Promise.resolve() : this.drain();
 	}
@@ -3854,6 +3873,7 @@ class RestoFloor {
 				this._logq = kept.logq || [];
 				this._paid_here = kept.paid || {};
 			}
+			this._kept = (await IDB.get(this.kept_key())) || {};
 		} catch (e) {
 			// none kept
 		}
@@ -3866,6 +3886,65 @@ class RestoFloor {
 			const synced = Object.fromEntries(Object.entries(this._synced).slice(-50));
 			IDB.put(this.temps_key(), { temps: this._temps, synced, logq: this._logq || [], paid: this._paid_here });
 		}, 100);
+	}
+
+	kept_key() {
+		return `resto_offline_orders|${frappe.session.user}`;
+	}
+
+	save_kept() {
+		clearTimeout(this._kept_t);
+		this._kept_t = setTimeout(() => IDB.put(this.kept_key(), this._kept), 300);
+	}
+
+	// An order as this screen has it, changes made here included.
+	keep_order(o) {
+		if (!o || o.temp || o.staff_meal || this._paid_here[o.name] || !(this.floor && this.floor.full_offline)) return;
+		const had = this._kept[o.name] || {};
+		// Offline: its age is that of the last reading, and it is read again once connected.
+		this._kept[o.name] = this.offline ? { order: o, mark: "", at: had.at || this._snap_at || Date.now() } : { order: o, mark: o.modified, at: Date.now() };
+		this.save_kept();
+	}
+
+	// The open orders kept on the cashier's device (D-378), so a table seated before the connection was
+	// lost is still opened, billed and paid on it. Only those changed since are read, all in one call,
+	// at most every ten seconds; not while changes made here are on their way.
+	async keep_orders(floor) {
+		if (!floor.full_offline || !this.can_go_offline() || !this.prints_here()) return;
+		const rows = [...floor.halls.flatMap((h) => h.tables.map((t) => t.order)), ...(floor.orders || [])].filter((o) => o && !o.temp && !o.staff_meal);
+		const open = new Set(rows.map((o) => o.name));
+		const gone = Object.keys(this._kept).filter((name) => !open.has(name));
+		gone.forEach((name) => delete this._kept[name]);
+		if (gone.length) this.save_kept();
+		const now = Date.now();
+		const stale = rows.filter((o) => (this._kept[o.name] || {}).mark !== o.modified).slice(0, 40);
+		if (!stale.length || this._keeping || outbox().length || now - (this._kept_read || 0) < 10000) return;
+		this._keeping = true;
+		this._kept_read = now;
+		try {
+			const views = (await call(OFFLINE_API + "open_orders", { names: JSON.stringify(stale.map((o) => o.name)) }, false, 20000)) || [];
+			if (this.offline || outbox().length) return; // changed here meanwhile: read again later
+			views.forEach((v) => {
+				this._kept[v.name] = { order: v, mark: stale.find((o) => o.name === v.name).modified, at: now };
+			});
+			this.save_kept();
+		} catch (e) {
+			// read again with a next refresh
+		} finally {
+			this._keeping = false;
+		}
+	}
+
+	// An order opened with no connection, as this device last had it. What changed since on another
+	// device is not on it: the server checks the bill when it answers.
+	open_kept(name) {
+		const k = this._kept[name];
+		if (!this.menu) {
+			return frappe.msgprint(__("The menu was not read on this device yet: it opens once the connection is back.", null, "Resto Offline"));
+		}
+		this.order = k.order;
+		this.render_order();
+		frappe.show_alert({ message: __("No connection: the order as this device read it {0} ago.", [dur(Math.round((Date.now() - cint(k.at)) / 60000))], "Resto Offline"), indicator: "orange" }, 8);
 	}
 
 	snap_key() {
@@ -4329,6 +4408,8 @@ class RestoFloor {
 			freed: free_table ? 1 : 0,
 			at,
 		};
+		delete this._kept[name];
+		this.save_kept();
 		this.save_temps();
 		// What the guest paid for is sent, never asked about or discarded.
 		set_outbox(outbox().map((j) => (j && j.args && j.args.order === name ? { ...j, ok: 1, kept: 1 } : j)));
@@ -4558,6 +4639,7 @@ class RestoFloor {
 	}
 
 	close_order() {
+		if (this.offline) this.keep_order(this.order); // opened again as it is here (D-378)
 		this._inv = null;
 		this.$order.off(".rfinv");
 		this.flush_taps();

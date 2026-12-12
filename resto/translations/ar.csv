@@ -2882,3 +2882,4 @@
 "Complete Without a Connection","إتمام بدون اتصال","Resto Offline"
 "Paid on the Device","المدفوع على الجهاز",""
 "The bill as the device worked it out and took the money for it.","الفاتورة كما حسبها الجهاز وحصّل مبلغها.",""
+"No connection: the order as this device read it {0} ago.","لا اتصال: الطلب كما قرأه هذا الجهاز منذ {0}.","Resto Offline"

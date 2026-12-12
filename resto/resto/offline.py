@@ -303,6 +303,23 @@ def log_printed_left(order, left, printed_at=None):
 	log.insert()
 
 
+KEPT_ORDERS = 40
+
+
+@frappe.whitelist()
+def open_orders(names):
+	"""The open orders of these names as the floor screen shows them: the cashier's device keeps them,
+	so a table seated before the connection was lost is opened and paid on it (D-378). It asks only for
+	those changed since it read them."""
+	require_role(WAITER, CASHIER)
+	from resto.resto.floor import _order_view
+
+	names = json.loads(names) if isinstance(names, str) else names
+	names = [n for n in names or [] if isinstance(n, str)][:KEPT_ORDERS]
+	found = frappe.get_all("Resto Order", filters={"name": ("in", names), "status": ("in", ACTIVE)}, pluck="name") if names else []
+	return [_order_view(frappe.get_doc("Resto Order", name)) for name in found]
+
+
 # --------------------------------------------------------------------------- payment (D-377)
 
 

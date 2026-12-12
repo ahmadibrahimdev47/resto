@@ -110,6 +110,7 @@ def get_floor():
 			"guests",
 			"opened_at",
 			"net_total",
+			"modified",  # the orders a device keeps for a lost connection are read again when changed (D-378)
 			"waiter",
 			"customer_name",
 			"phone",
