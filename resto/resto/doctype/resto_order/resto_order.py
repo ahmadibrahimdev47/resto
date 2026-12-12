@@ -282,8 +282,9 @@ class RestoOrder(Document):
 
 	def check_ordering(self):
 		"""Started, or a dish added or raised, from the form or the REST API: an open shift is needed
-		as on the floor (D-211). Resto's own API checks it itself, where it applies."""
-		if self.flags.resto_api:
+		as on the floor (D-211). Resto's own API checks it itself, where it applies; an order made on a
+		device with no connection is saved even if the shift was closed meanwhile (D-360, D-381)."""
+		if self.flags.resto_api or self.flags.resto_offline_opened_at:
 			return
 		old = {d.name: (flt(d.qty), d.item_code) for d in self.before_doc.items} if self.before_doc else {}
 		if self.is_new() or any(

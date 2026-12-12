@@ -66,6 +66,22 @@ class TestOfflineOrders(IntegrationTestCase):
 		self.assertEqual(self.log(R("offA001")).status, "Synced")
 		self.assertEqual(r["review"], 0)
 
+	def test_an_order_is_made_though_the_shift_was_closed_meanwhile(self):
+		frappe.db.sql("update `tabResto Shift` set status = 'Closed' where status = 'Open'")
+		frappe.db.set_single_value("Resto Settings", "require_pos_shift", 1)
+		frappe.clear_document_cache("Resto Settings", "Resto Settings")
+		self.assertRaises(frappe.ValidationError, floor.create_order, order_type="Takeaway")
+		r = self.sync(R("offA030"))
+		self.assertEqual(r["review"], 1)
+		real = r["synced"]
+		floor.add_items(real, json.dumps([{"item_code": "DISH-FRIES", "qty": 2}]), op=R("offA030add"), kitchen_printed=1)
+		floor.send_to_kitchen(real, printed=json.dumps({"DISH-FRIES": 2}), op=R("offA030send"), printed_at=str(now_datetime()))
+		doc = frappe.get_doc("Resto Order", real)
+		self.assertEqual([(d.item_code, d.qty, d.kitchen_status != "Not Sent") for d in doc.items], [("DISH-FRIES", 2, True)])
+		# One started or added to from the form still needs a shift.
+		doc.append("items", {"item_code": "DISH-FRIES", "qty": 1})
+		self.assertRaises(frappe.ValidationError, doc.save)
+
 	def test_an_order_the_server_was_slow_to_answer_is_made_once(self):
 		# The device asked for it, gave up waiting, and went on with a temporary one of the same id.
 		online = floor.create_order(order_type="Dine In", table=TABLE, guests=3, offline_id=R("offA020"))

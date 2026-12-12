@@ -158,6 +158,74 @@ class TestOfflinePayment(IntegrationTestCase):
 		self.assertEqual([self.log(x).status for x in refs], ["Fixed", "Fixed"])
 		self.assertEqual(self.invoices(other), [], "another's drawer")
 
+	def refused(self, due, qty=2, jobs=True):
+		"""An order the server would not save, its dishes printed and paid on the device: the two rows the
+		device reports. jobs: its changes with it, or only its dishes (an older screen)."""
+		no = f"T8-{frappe.generate_hash(length=8)}"
+		temp, ref, pay = f"OFF-{no}", frappe.generate_hash(length=20), frappe.generate_hash(length=20)
+		args = {
+			"order": temp, "offline_id": frappe.generate_hash(length=24), "order_type": "Takeaway", "customer_name": "Offline Guest",
+			"guests": 1, "table": None, "new_customer": 0, "made_at": str(add_to_date(now_datetime(), minutes=-30)), "device": "T8",
+			"items": [{"item_code": "DISH-FRIES", "item_name": "Fries", "qty": qty, "kitchen_status": "Sent"}],
+		}
+		if jobs:
+			args["jobs"] = [
+				{"method": "add_items", "op": frappe.generate_hash(length=20), "args": {"order": temp, "items": [{"item_code": "DISH-FRIES", "qty": qty}], "kitchen_printed": 1}},
+				{"method": "send_to_kitchen", "op": frappe.generate_hash(length=20), "args": {"order": temp, "printed": {"DISH-FRIES": qty}, "lines": []}},
+			]
+		offline.log_refused(ref, order=temp, method="sync_offline_order", label="New order", message="Refused", device="T8", details=json.dumps(args))
+		offline.log_refused(
+			pay, order=temp, method="resto.resto.offline.settle_offline", message="Refused", device="T8",
+			details=json.dumps({"order": temp, "payments": json.dumps([{"mode_of_payment": "Cash", "amount": due}]), "expected": due, "request_id": pay}),
+		)
+		return ref, pay
+
+	def test_a_refused_order_is_sent_again_with_its_payment(self):
+		due = self.payable(self.made())
+		frappe.set_user(CASHIER)
+		for jobs in (True, False):
+			ref, pay = self.refused(due, jobs=jobs)
+			rows = {x.name: x for x in offline.review()["open"]}
+			self.assertEqual((rows[ref].retry, rows[ref].dishes, rows[pay].retry), (1, "2 × Fries", 1))
+			# From the order's row, then from the payment's; the mode itself may be off by now.
+			self.settings(full_offline=0)
+			self.assertEqual(offline.retry(ref if jobs else pay), "Fixed")
+			self.settings(full_offline=1)
+			order = self.log(ref).resto_order
+			self.assertEqual((self.log(ref).status, self.log(pay).status), ("Fixed", "Fixed"))
+			self.assertEqual(self.log(pay).resto_order, order)
+			self.assertEqual(self.invoices(order), [self.log(pay).sales_invoice])
+			self.assertEqual(flt(self.log(pay).paid_amount), flt(due))
+			self.assertRaises(frappe.ValidationError, offline.retry, ref)
+
+	def test_refused_orders_wait_for_the_shift_and_are_billed_together(self):
+		due = self.payable(self.made())
+		frappe.db.sql("update `tabResto Shift` set status = 'Closed' where status = 'Open'")
+		self.settings(require_pos_shift=1)
+		frappe.set_user(CASHIER)
+		first, second = self.refused(due), self.refused(due)
+		# The order is saved, its payment still needs the shift.
+		self.assertEqual(offline.retry(first[1]), "Failed")
+		self.assertEqual(self.log(first[0]).status, "Fixed")
+		self.assertEqual(self.log(first[1]).resto_order, self.log(first[0]).resto_order)
+		shift.open_shift(json.dumps({"Cash": 0}))
+		self.assertEqual(offline.bill_again(), {"billed": 2, "left": 0})
+		for ref, pay in (first, second):
+			self.assertEqual(len(self.invoices(self.log(ref).resto_order)), 1)
+			self.assertEqual(self.log(pay).status, "Fixed")
+
+	def test_a_refused_orders_dish_refused_again_is_listed(self):
+		due = self.payable(self.made())
+		ref, pay = self.refused(due)
+		details = json.loads(self.log(ref).details)
+		details["args"]["jobs"].append({"method": "add_items", "op": frappe.generate_hash(length=20), "label": "1 × Gone", "args": {"items": [{"item_code": "NO-SUCH-DISH", "qty": 1}]}})
+		frappe.db.set_value("Resto Offline Log", ref, "details", json.dumps(details))
+		self.assertEqual(offline.retry(ref), "Fixed")
+		self.assertEqual(self.log(pay).status, "Fixed", "what was on the order is billed")
+		row = frappe.get_all("Resto Offline Log", filters={"resto_order": self.log(ref).resto_order, "kind": "Change", "status": "Failed"}, fields=["message"])
+		self.assertEqual(len(row), 1)
+		self.assertIn("Gone", row[0].message)
+
 	def test_the_shift_checklist_names_the_money_not_billed(self):
 		kept = frappe.db.get_single_value("Resto Settings", "shift_checklist")
 		self.addCleanup(lambda: self.settings(shift_checklist=kept))

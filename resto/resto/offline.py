@@ -23,6 +23,8 @@ ACTIVE = ("Open", "Bill Requested")
 PRINTED_LEFT = "printed_left"
 # In a log's details: a bill paid on a device.
 PAYMENT = "settle_offline"
+# In a log's details: an order made on a device that the server would not save.
+ORDER = "sync_offline_order"
 ORDER_TYPES = ("Dine In", "Takeaway", "Delivery")
 # A device's clock is trusted for when it opened the order, within these bounds.
 MAX_AGE_DAYS = 3
@@ -139,7 +141,7 @@ def sync_offline_order(
 	done = _existing(offline_id)
 	if done:
 		return _answer(done, view)
-	if not full_offline_on():
+	if not full_offline_on() and not frappe.flags.resto_offline_again:
 		frappe.throw(_("Full Offline Mode is off in Resto Settings: this order was not saved"))
 	from resto.resto import delivery, shift
 	from resto.resto.floor import _customer_details, _free_paid_tables
@@ -534,29 +536,187 @@ def unbilled_payments(shift):
 @frappe.whitelist(methods=["POST"])
 def bill_again():
 	"""Bill every payment this cashier took on a device that was not billed, the oldest first (the stock
-	was received, the shift is open now). Only their own: the money is in their drawer. One that still
-	cannot be billed stays listed, with its reason now."""
+	was received, the shift is open now), its order saved first when the server had refused it. Only
+	their own: the money is in their drawer. One that still cannot be billed stays listed, with its
+	reason now."""
 	require_role(CASHIER)
 	billed, left = 0, 0
 	for row in _open_rows():
-		if row.kind != "Payment" or row.status != "Failed" or not row.resto_order or row.user != frappe.session.user:
+		if row.kind != "Payment" or row.status != "Failed" or row.user != frappe.session.user:
 			continue
-		if frappe.db.get_value("Resto Order", row.resto_order, "status") not in ACTIVE:
+		if not row.resto_order:
+			refused = _refused_order(row)
+			if not refused:
+				continue
+			told = len(frappe.message_log)
+			frappe.db.savepoint("resto_offline_order")
+			try:
+				_save_refused(refused)
+			except (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+				raise
+			except Exception:
+				# Still refused: as it was, with Send Again to see why.
+				frappe.db.rollback(save_point="resto_offline_order")
+				frappe.local.message_log = frappe.message_log[:told]
+				left += 1
+				continue
+		elif frappe.db.get_value("Resto Order", row.resto_order, "status") in ACTIVE:
+			_bill_row(row.name)
+		else:
 			continue
-		args = json.loads(row.details or "{}").get("args") or {}
-		invoice, why = _try_bill(row.resto_order, args, row.name)
-		if invoice:
+		if frappe.db.get_value("Resto Offline Log", row.name, "status") == "Fixed":
 			billed += 1
 		else:
 			left += 1
-			frappe.db.set_value(
-				"Resto Offline Log",
-				row.name,
-				"message",
-				f"{_paid_text(args.get('payments') or [], args.get('expected'))}\n{why}",
-				update_modified=False,
-			)
 	return {"billed": billed, "left": left}
+
+
+def _args(row):
+	"""(method, args) kept in a log row's details."""
+	try:
+		d = json.loads(row.details or "{}")
+	except ValueError:
+		d = {}
+	return d.get("method"), d.get("args") or {}
+
+
+def _bill_row(name):
+	"""Bill a payment's row: billed, the row is fixed with it (payment_billed); else it has the reason now."""
+	row = frappe.get_doc("Resto Offline Log", name)
+	_method, args = _args(row)
+	invoice, why = _try_bill(row.resto_order, args, row.name)
+	if not invoice:
+		row.db_set("message", f"{_paid_text(args.get('payments') or [], args.get('expected'))}\n{why}", update_modified=False)
+	return invoice
+
+
+def _is_refused_order(row):
+	return row.kind == "Change" and row.status == "Failed" and _args(row)[0] == ORDER
+
+
+def _refused_order(payment):
+	"""The row of the order a payment was taken for, when the server had refused that order too."""
+	temp = _args(payment)[1].get("order")
+	if not temp:
+		return None
+	for row in frappe.get_all(
+		"Resto Offline Log",
+		filters={
+			"kind": "Change",
+			"status": "Failed",
+			"user": payment.user,
+			"device": payment.device or ("is", "not set"),
+			"temp_no": temp.removeprefix("OFF-"),
+			"resto_order": ("is", "not set"),
+		},
+		fields=["name", "kind", "status", "details"],
+		order_by="creation desc",
+	):
+		if _is_refused_order(row):
+			return row.name
+	return None
+
+
+def _jobs(log, args):
+	"""The changes of a refused order, as its device had them waiting. A row with only its dishes (an
+	older screen): those printed for the kitchen, then the others."""
+	if args.get("jobs"):
+		return [j for j in args["jobs"] if isinstance(j, dict) and j.get("method") in ("add_items", "send_to_kitchen")]
+	items = [d for d in args.get("items") or [] if d.get("item_code") and flt(d.get("qty")) > 0]
+	cooked = [d for d in items if d.get("kitchen_status") != "Not Sent"]
+	jobs = []
+	for part, rows in (("cooked", cooked), ("unsent", [d for d in items if d not in cooked])):
+		if rows:
+			jobs.append(
+				{
+					"method": "add_items",
+					"op": f"{log.name}-{part}"[:40],
+					"args": {
+						"items": [{"item_code": d["item_code"], "qty": flt(d["qty"])} for d in rows],
+						"kitchen_printed": int(part == "cooked"),
+					},
+					"at_dt": args.get("made_at"),
+				}
+			)
+	if cooked:
+		printed = {}
+		for d in cooked:
+			printed[d["item_code"]] = printed.get(d["item_code"], 0) + flt(d["qty"])
+		jobs.append({"method": "send_to_kitchen", "op": f"{log.name}-sent"[:40], "args": {"printed": printed}})
+	return jobs
+
+
+def _save_refused(name):
+	"""Save an order the server had refused (D-381), as if the device sent it now: the order, its dishes
+	and kitchen papers, then the payments taken for it. A dish refused now is listed on its own row, as
+	at any sync; so is a payment not billed. Returns the order's name."""
+	from resto.resto import floor
+
+	# Locked: pressed twice, the second finds it done.
+	log = frappe.get_doc("Resto Offline Log", name, for_update=True)
+	if not _is_refused_order(log):
+		frappe.throw(_("This row cannot be sent again"))
+	_method, args = _args(log)
+	fields = (
+		"order", "offline_id", "order_type", "table", "guests", "customer_name", "phone", "address", "delivery_zone",
+		"new_customer", "made_at", "device",
+	)
+	kept = frappe.flags.resto_offline_again
+	frappe.flags.resto_offline_again = 1  # full offline mode may be off by now
+	try:
+		order = sync_offline_order(**{f: args.get(f) for f in fields if args.get(f) is not None})["synced"]
+	finally:
+		frappe.flags.resto_offline_again = kept
+	for job in _jobs(log, args):
+		a = job.get("args") or {}
+		op = job.get("op")
+		told = len(frappe.message_log)
+		frappe.db.savepoint("resto_offline_change")
+		try:
+			if job["method"] == "add_items":
+				floor.add_items(
+					order, json.dumps(a.get("items") or []), op=op, kitchen_printed=cint(a.get("kitchen_printed")), made_at=job.get("at_dt")
+				)
+			else:
+				floor.send_to_kitchen(
+					order, printed=json.dumps(a.get("printed") or {}), op=op, printed_at=a.get("printed_at"),
+					lines=json.dumps(a.get("lines") or []),
+				)
+		except (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+			raise
+		except Exception as e:
+			frappe.db.rollback(save_point="resto_offline_change")
+			frappe.local.message_log = frappe.message_log[:told]
+			log_refused(
+				op or frappe.generate_hash(length=20), order, job["method"], job.get("label"), str(e), job.get("at_dt"),
+				log.device, json.dumps({**a, "order": order}),
+			)
+	log.db_set(
+		{
+			"status": "Fixed",
+			"resto_order": order,
+			"fixed_by": frappe.session.user,
+			"fixed_at": now_datetime(),
+			"fix_note": _("Sent again"),
+		}
+	)
+	for row in frappe.get_all(
+		"Resto Offline Log",
+		filters={
+			"kind": "Payment",
+			"status": "Failed",
+			"user": log.user,
+			"device": log.device or ("is", "not set"),
+			"temp_no": log.temp_no,
+			"resto_order": ("is", "not set"),
+		},
+		pluck="name",
+	):
+		frappe.db.set_value("Resto Offline Log", row, "resto_order", order, update_modified=False)
+		# Billed at once by the cashier who has the money; else it waits with its order, to be billed.
+		if has_role(CASHIER) and log.user == frappe.session.user:
+			_bill_row(row)
+	return order
 
 
 def payment_billed(order, invoice):
@@ -574,6 +734,12 @@ def payment_billed(order, invoice):
 			},
 			update_modified=False,
 		)
+
+
+def _kept_details(method, payload):
+	"""Whole or not at all: cut, it could not be read again."""
+	text = json.dumps({"method": method, "args": payload}, default=str) if payload else None
+	return text if text and len(text) <= 200000 else None
 
 
 @frappe.whitelist(methods=["POST"])
@@ -598,6 +764,8 @@ def log_refused(op, order=None, method=None, label=None, message=None, made_at=N
 		except ValueError:
 			paid["payments"] = []
 		label = _paid_text(paid["payments"], paid.get("expected"))
+	elif (method or "").endswith(ORDER):
+		method = ORDER
 	log = frappe.get_doc(
 		{
 			"doctype": "Resto Offline Log",
@@ -614,7 +782,7 @@ def log_refused(op, order=None, method=None, label=None, message=None, made_at=N
 			"message": "\n".join(
 				x for x in ((label or "")[:500], frappe.utils.strip_html(message or "")[:1000]) if x
 			),
-			"details": json.dumps({"method": method, "args": payload}, default=str)[:20000] if payload else None,
+			"details": _kept_details(method, payload),
 		}
 	)
 	log.flags.ignore_permissions = True
@@ -625,7 +793,7 @@ def log_refused(op, order=None, method=None, label=None, message=None, made_at=N
 def _open_rows(days=2):
 	"""What needs a look: money not billed first, the oldest on top and however old it is; then the
 	orders and changes of the last days."""
-	fields = ["name", "status", "kind", "resto_order", "temp_no", "user", "made_at", "synced_at", "message", "details"]
+	fields = ["name", "status", "kind", "resto_order", "temp_no", "user", "device", "made_at", "synced_at", "message", "details"]
 	waiting = ("in", ("Needs Review", "Failed"))
 	return frappe.get_all(
 		"Resto Offline Log", filters={"status": waiting, "kind": "Payment"}, fields=fields, order_by="made_at asc", limit=200
@@ -653,14 +821,20 @@ def review():
 	cashier = has_role(CASHIER)
 	for r in rows:
 		r.retry = 0
-		try:
-			d = json.loads(r.details or "{}")
-		except ValueError:
-			d = {}
+		method, args = _args(r)
 		if r.kind == "Payment":
-			r.retry = int(cashier and frappe.db.get_value("Resto Order", r.resto_order, "status") in ACTIVE) if r.resto_order else 0
+			if r.resto_order:
+				r.retry = int(cashier and frappe.db.get_value("Resto Order", r.resto_order, "status") in ACTIVE)
+			else:
+				r.retry = int(cashier and bool(_refused_order(r)))
+		elif _is_refused_order(r):
+			r.retry = 1
+			# What was on it: the kitchen may have made it.
+			r.dishes = "، ".join(
+				f"{flt(d.get('qty')):g} × {d.get('item_name') or d.get('item_code')}" for d in args.get("items") or []
+			)
 		else:
-			r.retry = int(r.kind == "Change" and d.get("method") == "add_items" and bool(r.resto_order))
+			r.retry = int(r.kind == "Change" and method == "add_items" and bool(r.resto_order))
 		r.pop("details", None)
 		r.user_name = frappe.utils.get_fullname(r.user) if r.user else ""
 	return {"open": rows, "done": done, "can_fix": int(cashier)}
@@ -683,9 +857,17 @@ def mark_fixed(name, note=None):
 def retry(name):
 	"""Adds again the dishes of a refused add_items change (now that the reason may be gone): the
 	server checks them as for any new dish; done, the row is fixed. Or bills again a payment taken on a
-	device that was not billed (the shift is open now, the stock or the order was corrected)."""
+	device that was not billed (the shift is open now, the stock or the order was corrected). Or saves
+	an order the server had refused, with its dishes and its payment (D-381)."""
 	require_role(WAITER, CASHIER)
 	log = frappe.get_doc("Resto Offline Log", name)
+	refused = log.name if _is_refused_order(log) else None
+	if log.status == "Failed" and log.kind == "Payment" and not log.resto_order:
+		require_role(CASHIER)
+		refused = _refused_order(log)
+	if refused:
+		_save_refused(refused)
+		return frappe.db.get_value("Resto Offline Log", log.name, "status")
 	if log.status != "Failed" or log.kind not in ("Change", "Payment") or not log.resto_order:
 		frappe.throw(_("This row cannot be sent again"))
 	try:

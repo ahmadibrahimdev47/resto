@@ -21,7 +21,8 @@ frappe.pages["resto-floor"].on_page_show = function (wrapper) {
 // A failed call rejects with {network}: true when the server was not reached (no connection, the
 // server down or too slow, the session expired), so the change can be sent again; false when the
 // server refused it. Frappe calls no error callback on some failures: "always" settles those.
-function call(method, args, freeze, timeout) {
+// silent: the server's own message is not shown, the caller says it.
+function call(method, args, freeze, timeout, silent) {
 	return new Promise((resolve, reject) => {
 		let req = null;
 		let settled = false;
@@ -66,6 +67,7 @@ function call(method, args, freeze, timeout) {
 			method: method.includes(".") ? method : API + method,
 			args: args || {},
 			freeze: !!freeze,
+			silent: !!silent,
 			callback: (r) => done(resolve, r.message),
 			error: failed,
 			always: () => setTimeout(failed, 0),
@@ -3857,6 +3859,7 @@ class RestoFloor {
 				if (this._draining === run) this._draining = null;
 			}
 			this.after_sync_note();
+			this.say_not_saved();
 			this.send_logq();
 		})();
 		this._draining = run;
@@ -4297,7 +4300,7 @@ class RestoFloor {
 		this._sending_op = job.op;
 		let r;
 		try {
-			r = await call(OFFLINE_API + "sync_offline_order", { ...job.args, view: 0, op: job.op }, false, 20000);
+			r = await call(OFFLINE_API + "sync_offline_order", { ...job.args, view: 0, op: job.op }, false, 20000, true);
 		} catch (e) {
 			if (e && e.network) {
 				this._fail = { op: job.op, status: cint(e.status), at: Date.now() };
@@ -4348,7 +4351,11 @@ class RestoFloor {
 		const temp = job.args.order;
 		const o = this._temps[temp] || {};
 		const items = (o.items || []).filter((d) => d.kitchen_status !== "Void").map((d) => ({ item_code: d.item_code, item_name: d.item_name, qty: d.qty, kitchen_status: d.kitchen_status }));
-		this.log_refusal({ ...job, args: { ...job.args, items } }, e);
+		// Its changes too, so it can be sent again as it was (D-381).
+		const jobs = outbox()
+			.filter((j) => j && j.args && j.args.order === temp && j.op !== job.op && !is_payment(j))
+			.map((j) => ({ method: j.method, op: j.op, label: j.label, at_dt: j.at_dt, args: j.args }));
+		this.log_refusal({ ...job, args: { ...job.args, items, jobs } }, e);
 		// The money taken for it is listed too, on its own row.
 		outbox()
 			.filter((j) => is_payment(j) && j.args.order === temp)
@@ -4359,10 +4366,19 @@ class RestoFloor {
 		this.save_temps();
 		if (this.order && this.order.name === temp) this.close_order();
 		this.redraw_temps();
+		this._not_saved = [...(this._not_saved || []), `${temp_label(o)}: ${esc(e && e.message ? e.message : "")}`];
+	}
+
+	// Once the changes were sent, in one window: one for each order could close the one before it.
+	say_not_saved() {
+		const list = this._not_saved || [];
+		this._not_saved = [];
+		if (!list.length) return;
 		frappe.msgprint({
 			title: __("Not Saved"),
 			indicator: "red",
-			message: __("Temporary order {0} was not saved: {1}. Its dishes are listed in «After the Connection Was Lost».", [temp_label(o), esc(e && e.message ? e.message : "")], "Resto Offline"),
+			message: `<p>${__("{0} order(s) made with no connection were not saved:", [list.length], "Resto Offline")}</p><ul>${list.map((x) => `<li>${x}</li>`).join("")}</ul>
+				<p>${__("They are listed with their dishes and payments in «After the Connection Was Lost»: once the reason is gone, press «Send Again» there.", null, "Resto Offline")}</p>`,
 		});
 	}
 
@@ -4658,12 +4674,12 @@ class RestoFloor {
 			const temp = `${r.temp_no ? ` · ${__("Temporary {0}", [esc(r.temp_no)], "Resto Offline")}` : ""}${r.kind === "Payment" ? ` · <b>${__("Payment")}</b>` : ""}`;
 			const btns = open
 				? [
-						r.resto_order ? `<button class="btn btn-xs btn-default" data-open="${esc(r.resto_order)}">${__("Open", null, "Resto")}</button>` : "",
+						r.resto_order ? `<button class="btn btn-xs btn-default" data-open="${esc(r.resto_order)}">${__("Open", null, "Resto Offline")}</button>` : "",
 						r.retry ? `<button class="btn btn-xs btn-default" data-retry="${esc(r.name)}">${__("Send Again", null, "Resto Offline")}</button>` : "",
 						data.can_fix ? `<button class="btn btn-xs btn-primary" data-fixed="${esc(r.name)}">${__("Fixed", null, "Resto Offline")}</button>` : "",
 				  ].join(" ")
 				: "";
-			return `<li class="rf-offrow"><div><b>${esc(__(r.status, null, "Resto Offline"))}</b> · ${what}${temp} · ${fmt(r.made_at)}${r.user_name ? ` · ${esc(r.user_name)}` : ""}</div>${r.message ? `<div class="text-muted" style="white-space:pre-line">${esc(r.message)}</div>` : ""}<div>${btns}</div></li>`;
+			return `<li class="rf-offrow"><div><b>${esc(__(r.status, null, "Resto Offline"))}</b> · ${what}${temp} · ${fmt(r.made_at)}${r.user_name ? ` · ${esc(r.user_name)}` : ""}</div>${r.message ? `<div class="text-muted" style="white-space:pre-line">${esc(r.message)}</div>` : ""}${r.dishes ? `<div>${esc(r.dishes)}</div>` : ""}<div>${btns}</div></li>`;
 		};
 		const server = data
 			? `<h5>${__("Needs a look", null, "Resto Offline")} · ${data.open.length}</h5>${data.open.filter((r) => r.kind === "Payment" && r.retry && r.user === frappe.session.user).length > 1 ? `<p><button class="btn btn-xs btn-primary" data-bill-again>${__("Bill All My Payments Again", null, "Resto Offline")}</button></p>` : ""}${data.open.length ? `<ul>${data.open.map((r) => row(r, true)).join("")}</ul>` : `<p class="text-muted">${__("Nothing to look at.", null, "Resto Offline")}</p>`}<details><summary>${__("Saved", null, "Resto Offline")} · ${data.done.length}</summary><ul>${data.done.map((r) => row(r, false)).join("")}</ul></details>`
@@ -4688,10 +4704,16 @@ class RestoFloor {
 			this.refresh();
 		});
 		$w.on("click", "[data-retry]", async (e) => {
-			await call(OFFLINE_API + "retry", { name: $(e.currentTarget).attr("data-retry") }, true);
-			frappe.show_alert({ message: __("Sent again"), indicator: "green" });
+			const status = await call(OFFLINE_API + "retry", { name: $(e.currentTarget).attr("data-retry") }, true);
+			frappe.show_alert(
+				status === "Failed"
+					? { message: __("The order is saved now, but its payment is not billed yet: the reason is listed.", null, "Resto Offline"), indicator: "orange" }
+					: { message: __("Sent again"), indicator: "green" },
+				8
+			);
 			d.hide();
 			this.offline_review();
+			this.refresh();
 		});
 		d.show();
 	}

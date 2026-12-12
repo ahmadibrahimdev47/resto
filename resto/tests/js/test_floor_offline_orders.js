@@ -76,9 +76,24 @@ test("an order the server will not make is listed for review and its changes are
 	assert.ok(logged, "the refusal is sent to the server's list");
 	assert.equal(logged.args.order, temp);
 	assert.match(logged.args.details, /SOUP/);
+	assert.deepEqual(JSON.parse(logged.args.details).jobs.map((j) => [j.method, j.args.items]), [["add_items", [{ item_code: "SOUP", qty: 1 }]]]);
 	assert.equal(t.outbox().length, 0);
 	assert.equal(f._temps[temp], undefined);
-	assert.ok(t.seen.msgs.some((m) => /was not saved/.test(m)));
+	assert.equal(t.seen.msgs.filter((m) => /were not saved/.test(m)).length, 1);
+});
+
+test("two orders refused one after the other are told in one window", async () => {
+	const t = setup((method) => (method === "sync_offline_order" ? "refuse" : method === "log_refused" ? "ok" : 0));
+	const f = t.floor;
+	f.offline = true;
+	f.new_temp({ order_type: "Takeaway" });
+	f.new_temp({ order_type: "Takeaway" });
+	await settle(t);
+	t.done();
+	const said = t.seen.msgs.filter((m) => /were not saved/.test(m));
+	assert.equal(said.length, 1);
+	assert.match(said[0], /2 order/);
+	assert.equal((said[0].match(/<li>/g) || []).length, 2);
 });
 
 test("a dish added with no connection is taken off again from the changes waiting, never once printed", async () => {
