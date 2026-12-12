@@ -711,7 +711,7 @@ class RestoKitchen {
 		.rk-voided .rk-iname, .rk-voided .rk-q, .rk-ticket.void .rk-iname, .rk-ticket.void .rk-q { text-decoration:line-through; }
 		.rk-vtag { display:inline-block; background:var(--rs-danger); color:var(--rs-on-danger); border-radius:4px; padding:0 6px; font-size:12px; text-decoration:none; }
 		.rk-mod { font-size:14px; font-weight:400; color:var(--rs-muted); }
-		.rk-offline { margin:8px 12px 0; padding:8px 10px; border-radius:var(--rs-radius); background:var(--rs-held-soft); color:var(--rs-held-ink); font-size:13px; font-weight:700; }
+		.rk-offline { margin:8px 12px 0; padding:8px 10px; border-radius:var(--rs-radius-md); background:var(--rs-held-soft); color:var(--rs-held-ink); font-size:13px; font-weight:700; }
 		.rk-note { font-size:14px; font-weight:700; color:var(--rs-danger-ink); }
 		.rk-sides { font-size:15px; font-weight:700; color:var(--rs-held-ink); }
 		.rk-sides .resto-without { color:var(--rs-danger-ink); font-weight:800; font-size:18px; }
