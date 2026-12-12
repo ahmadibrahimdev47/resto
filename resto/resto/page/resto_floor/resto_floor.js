@@ -421,6 +421,9 @@ function next_temp_no() {
 const TEMP_PREFIX = "OFF-";
 const is_temp = (name) => typeof name === "string" && name.startsWith(TEMP_PREFIX);
 const OFFLINE_API = "resto.resto.offline.";
+// A bill paid on this device (D-377): a change of the outbox like the others, never discarded.
+const PAY_JOB = OFFLINE_API + "settle_offline";
+const is_payment = (j) => !!j && j.method === PAY_JOB;
 const temp_label = (o) => __("Temporary {0}", [esc(o.offline_no || "")], "Resto Offline");
 
 // Offers (D-361), worked out as resto.resto.offers does: the dish's tag on the menu and its price
@@ -649,6 +652,8 @@ class RestoFloor {
 		// saved since; kept in IndexedDB.
 		this._temps = {};
 		this._synced = {};
+		// Orders paid on this device and not billed on the server yet (D-377), by name.
+		this._paid_here = {};
 		this._temps_ready = this.load_temps();
 		this.make();
 		this.refresh();
@@ -829,6 +834,8 @@ class RestoFloor {
 				this.set_offline(!server_busy(e));
 				// Opened with no connection (D-360): the floor as it was last read, while full offline mode is on.
 				if (!this.floor) await this.floor_from_snapshot();
+				// What was made or paid here meanwhile shows on the floor, with no server to say so.
+				else if (this.floor.full_offline && !this.order) this.redraw_temps();
 				// Not loaded yet: try again soon (once loaded, the periodic refresh does).
 				if (!this._poll) this._t = setTimeout(() => this.refresh(), 10000);
 			}
@@ -1603,7 +1610,7 @@ class RestoFloor {
 				${o.waiting_payment && t.status === "served" ? `<span class="rf-tserved">${__("Served {0} ago", [dur(o.served_minutes)])}</span>` : this.kitchen_progress(o)}
 				${!flt(o.dishes) && !o.unsent_count ? `<span class="rf-unsent rf-tempty">${__("Empty order: add dishes, or cancel it")}</span>` : ""}`;
 		} else if (t.paid) {
-			body = `<span class="rf-tsub">${esc(t.paid.name)}${t.paid.guests ? ` · ${__("{0} guests", [t.paid.guests])}` : ""}</span>
+			body = `<span class="rf-tsub">${esc(t.paid.label || t.paid.name)}${t.paid.guests ? ` · ${__("{0} guests", [t.paid.guests])}` : ""}</span>
 				<span class="rf-tfoot ${t.paid.eating ? "rf-thint" : "rf-unsent"}">${
 					t.paid.eating ? __("Free the table when they leave") : __("{0} dish(es) not served yet", [t.paid.waiting])
 				}</span>`;
@@ -1892,7 +1899,7 @@ class RestoFloor {
 
 	open_table(t) {
 		if (t.order) return this.load_order(t.order.name);
-		if (t.paid) return this.paid_table(t);
+		if (t.paid) return t.paid.here ? this.paid_here_table(t) : this.paid_table(t);
 		if (!this.floor.can_order) return frappe.msgprint(esc(this.floor.no_order_reason));
 		if (t.reservation) {
 			frappe.confirm(
@@ -3411,6 +3418,13 @@ class RestoFloor {
 	}
 
 	async close_shift() {
+		// Money taken with no connection goes on this shift: billed before it is counted (D-377).
+		if (outbox().some(is_payment)) {
+			await this.drain();
+			if (outbox().some(is_payment)) {
+				return frappe.msgprint(__("Payments taken with no connection are not billed yet: close the shift once they are.", null, "Resto Offline"));
+			}
+		}
 		const data = await frappe.xcall("resto.resto.shift.closing_data");
 		const d = new frappe.ui.Dialog({ title: __("Close Shift"), size: "large", fields: [{ fieldname: "html", fieldtype: "HTML" }] });
 		const $w = d.fields_dict.html.$wrapper;
@@ -3477,6 +3491,9 @@ class RestoFloor {
 	async load_order(name) {
 		// A temporary order saved since (D-360): the real one; one still on this device: from here.
 		if (this._synced[name]) name = this._synced[name];
+		if (this._paid_here[name]) {
+			return frappe.show_alert({ message: __("Paid on this device: it is billed once the server answers.", null, "Resto Offline"), indicator: "blue" });
+		}
 		if (this._temps[name]) return this.open_temp(name);
 		if (this.order && this.order.name !== name) this.flush_taps();
 		this._load_seq = (this._load_seq || 0) + 1;
@@ -3669,11 +3686,16 @@ class RestoFloor {
 						break;
 					}
 					let view = null;
+					let paid = null;
 					this._sending_op = job.op;
 					try {
 						// Dishes added with no connection: the offers running when they were ordered (D-361).
 						const when = job.at_dt && job.method === "add_items" ? { made_at: job.at_dt } : {};
-						view = await call(job.method, { ...job.args, view: 1, op: job.op, ...when }, false, 20000);
+						view = await call(job.method, { ...job.args, view: 1, op: job.op, ...when }, false, is_payment(job) ? 60000 : 20000);
+						if (is_payment(job)) {
+							paid = view || {};
+							view = null;
+						}
 					} catch (e) {
 						if (e && e.network) {
 							// The server answered without refusing (busy or failing: 5xx, 429, 408):
@@ -3688,11 +3710,13 @@ class RestoFloor {
 						this._refusals = (this._refusals || 0) + 1;
 						this.refused(job);
 						if (job.off) this.log_refusal(job, e);
+						if (is_payment(job)) paid = { review: 1, message: (e && e.message) || "" };
 					} finally {
 						this._sending_op = null;
 					}
 					this._fail = null;
 					set_outbox(outbox().filter((j) => j.op !== job.op));
+					if (paid) this.paid_synced(job, paid);
 					this.set_offline(false);
 					this.pending_gone();
 					try {
@@ -3749,7 +3773,7 @@ class RestoFloor {
 		const rows = jobs
 			.map((j) => {
 				const mins = Math.max(0, Math.round((Date.now() - cint(j.at)) / 60000));
-				const what = (j.label || (j.method === "remove_line" ? __("a line removed") : __("a quantity changed"))) + (j.kept ? ` (${__("printed for the kitchen, kept")})` : "");
+				const what = (j.label || (j.method === "remove_line" ? __("a line removed") : __("a quantity changed"))) + (is_payment(j) ? ` (${__("the money was taken, kept", null, "Resto Offline")})` : j.kept ? ` (${__("printed for the kitchen, kept")})` : "");
 				return `<li>${__("Made {0} min ago on order {1} and not sent yet: {2}", [mins, esc((j.args || {}).order), esc(what)])}</li>`;
 			})
 			.join("");
@@ -3782,7 +3806,9 @@ class RestoFloor {
 				const ops = new Set(jobs.map((j) => j.op).filter((op) => op !== busy && !kept.has(op)));
 				set_outbox(outbox().filter((j) => !(j && ops.has(j.op))));
 				d.hide();
-				if (jobs.some((j) => kept.has(j.op))) {
+				if (jobs.some((j) => is_payment(j))) {
+					frappe.show_alert({ message: __("Payments taken on this device are kept: they are billed when the connection is back.", null, "Resto Offline"), indicator: "orange" }, 8);
+				} else if (jobs.some((j) => kept.has(j.op))) {
 					frappe.show_alert({ message: __("The dishes printed for the kitchen are kept: they are sent when the connection is back."), indicator: "orange" }, 8);
 				}
 				if (busy && jobs.some((j) => j.op === busy)) {
@@ -3826,6 +3852,7 @@ class RestoFloor {
 				this._temps = kept.temps || {};
 				this._synced = kept.synced || {};
 				this._logq = kept.logq || [];
+				this._paid_here = kept.paid || {};
 			}
 		} catch (e) {
 			// none kept
@@ -3837,7 +3864,7 @@ class RestoFloor {
 		this._temps_t = setTimeout(() => {
 			// The real names of the last saved ones only (a reload may still open one by its temporary name).
 			const synced = Object.fromEntries(Object.entries(this._synced).slice(-50));
-			IDB.put(this.temps_key(), { temps: this._temps, synced, logq: this._logq || [] });
+			IDB.put(this.temps_key(), { temps: this._temps, synced, logq: this._logq || [], paid: this._paid_here });
 		}, 100);
 	}
 
@@ -3906,6 +3933,36 @@ class RestoFloor {
 		return !!(f && f.full_offline && f.can_order && (f.roles.waiter || f.roles.cashier || f.roles.manager));
 	}
 
+	// A bill is paid on this device when the server cannot be reached (D-377): by who may take money,
+	// with the payment methods and the bill's rules read before.
+	can_pay_here() {
+		const f = this.floor;
+		return !!(this.can_go_offline() && (f.roles.cashier || f.roles.manager) && (f.payment_modes || []).length && f.bill_rules);
+	}
+
+	// An order paid here is off the floor; its table shows paid until it is freed.
+	apply_paid_here(tables) {
+		const f = this.floor;
+		f.orders = f.orders.filter((o) => !this._paid_here[o.name]);
+		tables.forEach((t) => {
+			if (t.paid && t.paid.here) {
+				t.paid = null;
+				t.status = t.reservation ? "reserved" : "free";
+			}
+		});
+		Object.values(this._paid_here).forEach((p) => {
+			const t = p.resto_table && tables.find((x) => x.name === p.resto_table);
+			if (!t) return;
+			if (t.order && t.order.name === p.name) {
+				t.order = null;
+				t.status = t.reservation ? "reserved" : "free";
+			}
+			if (t.order || t.paid || p.freed) return;
+			t.paid = { name: p.name, label: p.label, guests: p.guests, here: 1, eating: 1, waiting: 0, ready: 0 };
+			t.status = "paid";
+		});
+	}
+
 	// This device's temporary orders on the floor: a table free on the server is shown taken by one;
 	// the rest are listed with the takeaway and delivery orders.
 	apply_temps() {
@@ -3919,7 +3976,9 @@ class RestoFloor {
 				t.status = t._status0 || "free";
 			}
 		});
+		this.apply_paid_here(tables);
 		Object.values(this._temps).forEach((o) => {
+			if (this._paid_here[o.name]) return;
 			const sum = this.temp_summary(o);
 			const t = o.resto_table && tables.find((x) => x.name === o.resto_table);
 			if (t && !t.order) {
@@ -4085,6 +4144,11 @@ class RestoFloor {
 		this._synced[temp] = real;
 		set_outbox(outbox().map((j) => (j && j.args && j.args.order === temp ? { ...j, args: { ...j.args, order: real } } : j)));
 		delete this._temps[temp];
+		// Paid here too: its payment follows to the real order.
+		if (this._paid_here[temp]) {
+			this._paid_here[real] = { ...this._paid_here[temp], name: real };
+			delete this._paid_here[temp];
+		}
 		this.save_temps();
 		this._saved_now = (this._saved_now || 0) + 1;
 		if (r.review) this._review_now = (this._review_now || 0) + 1;
@@ -4102,8 +4166,13 @@ class RestoFloor {
 		const o = this._temps[temp] || {};
 		const items = (o.items || []).filter((d) => d.kitchen_status !== "Void").map((d) => ({ item_code: d.item_code, item_name: d.item_name, qty: d.qty, kitchen_status: d.kitchen_status }));
 		this.log_refusal({ ...job, args: { ...job.args, items } }, e);
+		// The money taken for it is listed too, on its own row.
+		outbox()
+			.filter((j) => is_payment(j) && j.args.order === temp)
+			.forEach((j) => this.log_refusal(j, e));
 		set_outbox(outbox().filter((j) => !(j && j.args && j.args.order === temp)));
 		delete this._temps[temp];
+		delete this._paid_here[temp];
 		this.save_temps();
 		if (this.order && this.order.name === temp) this.close_order();
 		this.redraw_temps();
@@ -4155,7 +4224,12 @@ class RestoFloor {
 
 	// Once everything waiting was sent: how many temporary orders were saved, and whether some need a look.
 	after_sync_note() {
-		if (outbox().length || !this._saved_now) return;
+		if (outbox().length) return;
+		if (this._paid_now) {
+			frappe.show_alert({ message: __("{0} payment(s) taken with no connection were billed.", [this._paid_now], "Resto Offline"), indicator: "green" }, 6);
+			this._paid_now = 0;
+		}
+		if (!this._saved_now) return;
 		const n = this._saved_now;
 		const look = this._review_now || 0;
 		this._saved_now = 0;
@@ -4194,6 +4268,170 @@ class RestoFloor {
 		return true;
 	}
 
+	// «Pay»: through the server when it answers and nothing waits here; otherwise on this device (D-377).
+	async pay_or_here(e) {
+		await this.flush_taps(!this.offline);
+		const o = this.order;
+		if (!o) return;
+		if (!this.offline && !o.temp && !outbox().length) {
+			try {
+				return await this.do_action("pay", e);
+			} catch (err) {
+				if (!(err && err.network)) throw err;
+			}
+		} else if (!this.offline && outbox().some((j) => j && !j.ok && Date.now() - cint(j.at) > 120000)) {
+			return this.show_pending(); // old changes: kept or discarded first, the bill depends on them
+		}
+		return this.pay_here();
+	}
+
+	// The payment card from the bill worked out here (bill_on_device), the whole bill only: no split,
+	// coupon, points, or rest on account.
+	pay_here() {
+		const o = this.order;
+		const unsent = o.items.filter((d) => d.kitchen_status === "Not Sent");
+		if (unsent.length) {
+			return frappe.msgprint(__("Send these items to the kitchen or remove them first: {0}", [esc(unsent.map((d) => d.item_name).join(", "))]));
+		}
+		const b = this.bill_on_device(o);
+		if (!b) return frappe.msgprint(__("Nothing left to bill on this order"));
+		const guests = Math.max(cint(o.guests), 1);
+		return this.pay(null, null, {
+			here: 1,
+			estimate: b.estimate,
+			payment_modes: this.floor.payment_modes,
+			items: [...b.rows.map((r) => ({ item_name: r.name, text: r.text, qty: r.qty, amount: r.amount })), ...(b.fee ? [{ item_name: __("Delivery Fee"), qty: 1, amount: b.fee }] : [])],
+			total: flt(b.food + b.fee, 2),
+			discount: b.discount,
+			taxes: b.taxes.map((t) => ({ description: t.service ? __("Service Charge") : t.description, amount: t.amount })),
+			rounding_adjustment: flt(b.payable - b.grand, 2),
+			grand_total: b.grand,
+			payable: b.payable,
+			guests,
+			per_guest: flt(b.payable / guests, 2),
+		});
+	}
+
+	// The money is taken: the payment waits in the outbox, never discarded, after the order's other
+	// changes, and the server bills it once (request_id) when it answers.
+	take_here(o, bill, payments, request_id, free_table) {
+		const name = this._synced[o.name] || o.name;
+		const taken = payments.reduce((s, p) => s + flt(p.amount), 0);
+		const change = flt(taken - flt(bill.payable), 2);
+		const at = frappe.datetime.now_datetime();
+		this._paid_here[name] = {
+			name,
+			label: o.temp ? o.offline_no : o.order_no || o.name,
+			order_type: o.order_type,
+			resto_table: o.resto_table,
+			guests: o.guests,
+			total: flt(bill.payable),
+			freed: free_table ? 1 : 0,
+			at,
+		};
+		this.save_temps();
+		// What the guest paid for is sent, never asked about or discarded.
+		set_outbox(outbox().map((j) => (j && j.args && j.args.order === name ? { ...j, ok: 1, kept: 1 } : j)));
+		this.sync_call(
+			PAY_JOB,
+			{ order: name, payments: JSON.stringify(payments), expected: flt(bill.payable), request_id, free_table: free_table ? 1 : 0, paid_at: at, device: device_mark(), temp_no: o.offline_no || "" },
+			__("Payment of {0}", [money(bill.payable)], "Resto Offline"),
+			{ op: request_id, ok: 1, kept: 1, off: 1, at_dt: at }
+		);
+		this.paid_here_dialog(o, bill, payments.filter((p) => flt(p.amount)), Math.max(change, 0));
+		this.close_order();
+		this.redraw_temps();
+	}
+
+	paid_here_dialog(o, bill, payments, change) {
+		const html = this.receipt_html(o, bill, payments, change);
+		const print = async () => {
+			if (!(await resto.print_html(html))) frappe.show_alert({ message: __("This device could not print the receipt. Try again.", null, "Resto Offline"), indicator: "red" }, 8);
+		};
+		const mode = this.floor.receipt_mode;
+		const auto = (mode === "auto" || mode === "server") && this.prints_here();
+		frappe.msgprint({
+			title: __("Paid"),
+			indicator: "green",
+			message: `<div class="rf-paidmsg"><div>${o.temp ? temp_label(o) : esc(o.name)} · <b>${money(bill.payable)}</b></div>
+				${change > 0.005 ? `<div class="rf-paidchg">${__("Change", null, "Resto")}: <b>${money(change)}</b></div>` : `<div class="rf-paidfull">${__("Paid in Full")} ✓</div>`}
+				<div class="text-muted">${__("No connection: the payment is kept on this device and billed by itself once the server answers.", null, "Resto Offline")}</div></div>`,
+			primary_action: { label: auto ? __("Print Again") : __("Print Receipt"), action: print },
+		});
+		if (auto) print();
+	}
+
+	receipt_html(o, bill, payments, change) {
+		const line = (label, value, cls) => `<div class="m ${cls || ""}"><span>${label}</span><span dir="ltr">${value}</span></div>`;
+		const brand = (this.floor && this.floor.brand) || "";
+		return this.paper(
+			__("Receipt"),
+			`${brand ? `<h1>${esc(brand)}</h1>` : ""}<h2>${__("Receipt, printed without a connection", null, "Resto Offline")}</h2>${this.paper_head(o)}<hr>
+			${bill.items.map((x) => line(`${fmt_qty(x.qty)} × ${esc(x.item_name)}${x.text ? ` <span class="s">(${esc(x.text)})</span>` : ""}`, money(x.amount))).join("")}<hr>
+			${line(__("Items Total"), money(bill.total))}
+			${flt(bill.discount) ? line(__("Discount"), `−${money(Math.abs(flt(bill.discount)))}`) : ""}
+			${bill.taxes.map((t) => line(esc(t.description), money(t.amount))).join("")}
+			${flt(bill.rounding_adjustment) ? line(__("Rounding"), money(bill.rounding_adjustment)) : ""}
+			<hr>${line(__("Total", null, "Resto"), money(bill.payable), "big")}
+			${payments.map((p) => line(esc(__(p.mode_of_payment)), money(p.amount))).join("")}
+			${change > 0.005 ? line(__("Change", null, "Resto"), money(change)) : ""}
+			<h2 style="margin-top:2mm">${__("Paid", null, "Resto")} ✓</h2><div class="s">${__("The invoice number is given once the connection is back.", null, "Resto Offline")}</div>`
+		);
+	}
+
+	// The server has the payment: billed, or kept for review with the reason it was not.
+	paid_synced(job, r) {
+		const name = job.args.order;
+		const label = (this._paid_here[name] || {}).label || name;
+		delete this._paid_here[name];
+		this.save_temps();
+		if (!r.review) {
+			this._paid_now = (this._paid_now || 0) + 1;
+			return;
+		}
+		frappe.msgprint({
+			title: __("Payment Not Billed", null, "Resto Offline"),
+			indicator: "red",
+			message: `<p>${__("The {0} taken for order {1} with no connection was not billed:", [money(job.args.expected), esc(label)], "Resto Offline")}</p>
+				<p style="white-space:pre-line">${esc(r.message || "")}</p><p>${__("Do not take it from the guest again: it is listed in «After the Connection Was Lost», and the order's payment card starts with it.", null, "Resto Offline")}</p>`,
+		});
+	}
+
+	// A table paid on this device: freed here, and on the server with the payment.
+	paid_here_table(t) {
+		const free = () => {
+			const p = this._paid_here[t.paid && t.paid.name];
+			if (p) {
+				p.freed = 1;
+				set_outbox(outbox().map((j) => (is_payment(j) && j.args.order === p.name ? { ...j, args: { ...j.args, free_table: 1 } } : j)));
+				this.save_temps();
+			}
+			this.redraw_temps();
+		};
+		const d = new frappe.ui.Dialog({
+			title: `${__("Table {0}", [esc(t.name)], "Resto")} · ${__("Paid, Eating")}`,
+			fields: [
+				{
+					fieldname: "html",
+					fieldtype: "HTML",
+					options: `<p>${__("Order {0} was paid on this device with no connection; it is billed once the server answers. Free the table when the guests leave.", [esc(t.paid.label || t.paid.name)], "Resto Offline")}</p>`,
+				},
+			],
+			primary_action_label: __("Free the Table"),
+			primary_action: () => {
+				d.hide();
+				free();
+			},
+			secondary_action_label: __("Seat New Guests"),
+			secondary_action: () => {
+				d.hide();
+				free();
+				this.ask_guests(t);
+			},
+		});
+		d.show();
+	}
+
 	// On a temporary order only the dishes, the kitchen ticket and the bill work; the rest waits for
 	// the server. Cancelling one never sent to the kitchen drops it from this device.
 	temp_action(act) {
@@ -4224,14 +4462,15 @@ class RestoFloor {
 		} catch (e) {
 			data = null;
 		}
-		const temps = Object.values(this._temps);
+		const temps = Object.values(this._temps).filter((o) => !this._paid_here[o.name]);
+		const paid = Object.values(this._paid_here);
 		const fmt = (dt) => (dt ? esc(frappe.datetime.str_to_user(dt)) : "");
-		const local = temps.length || (this._logq || []).length
-			? `<h5>${__("Still on this device", null, "Resto Offline")}</h5><ul>${temps.map((o) => `<li>${temp_label(o)} · ${esc(__(o.order_type, null, "Resto"))}${o.resto_table ? ` · ${__("Table {0}", [esc(o.resto_table)], "Resto")}` : ""} · ${fmt(o.opened_at)}</li>`).join("")}${(this._logq || []).length ? `<li>${__("{0} refusal(s) to report", [this._logq.length], "Resto Offline")}</li>` : ""}</ul>`
+		const local = temps.length || paid.length || (this._logq || []).length
+			? `<h5>${__("Still on this device", null, "Resto Offline")}</h5><ul>${temps.map((o) => `<li>${temp_label(o)} · ${esc(__(o.order_type, null, "Resto"))}${o.resto_table ? ` · ${__("Table {0}", [esc(o.resto_table)], "Resto")}` : ""} · ${fmt(o.opened_at)}</li>`).join("")}${paid.map((p) => `<li>${__("Order {0} · paid {1}, not billed yet", [esc(p.label || p.name), money(p.total)], "Resto Offline")} · ${fmt(p.at)}</li>`).join("")}${(this._logq || []).length ? `<li>${__("{0} refusal(s) to report", [this._logq.length], "Resto Offline")}</li>` : ""}</ul>`
 			: "";
 		const row = (r, open) => {
 			const what = r.resto_order ? __("Order {0}", [esc(r.resto_order)], "Resto") : "";
-			const temp = r.temp_no ? ` · ${__("Temporary {0}", [esc(r.temp_no)], "Resto Offline")}` : "";
+			const temp = `${r.temp_no ? ` · ${__("Temporary {0}", [esc(r.temp_no)], "Resto Offline")}` : ""}${r.kind === "Payment" ? ` · <b>${__("Payment")}</b>` : ""}`;
 			const btns = open
 				? [
 						r.resto_order ? `<button class="btn btn-xs btn-default" data-open="${esc(r.resto_order)}">${__("Open", null, "Resto")}</button>` : "",
@@ -4285,7 +4524,8 @@ class RestoFloor {
 			const age = this._snap_at ? dur(Math.round((Date.now() - this._snap_at) / 60000)) : "";
 			$bar.addClass("rf-offline-full").text(
 				[
-					__("No connection to the server: working on this device. New orders take a temporary number, kitchen tickets and bills print here, and everything is saved by itself once the server answers. Payments wait for it.", null, "Resto Offline"),
+					__("No connection to the server: working on this device. New orders take a temporary number, kitchen tickets and bills print here, and everything is saved by itself once the server answers.", null, "Resto Offline"),
+					this.can_pay_here() ? __("Payments are taken here too, and billed then.", null, "Resto Offline") : __("Payments wait for it.", null, "Resto Offline"),
 					temps ? __("Temporary orders: {0}.", [temps], "Resto Offline") : "",
 					n ? __("Changes waiting: {0}.", [n], "Resto Offline") : "",
 					age ? __("Menu and prices as read {0} ago.", [age], "Resto Offline") : "",
@@ -5422,6 +5662,7 @@ class RestoFloor {
 		try {
 			// The kitchen ticket and the bill never wait for the connection (D-219).
 			if (act === "send" || act === "bill") return await this.send_or_bill(act, e);
+			if (act === "pay" && this.order && this.can_pay_here()) return await this.pay_or_here(e);
 			if (this.order && this.order.temp) return this.temp_action(act);
 			if (!(await this.settled())) return;
 			return await this.do_action(act, e);
@@ -6358,9 +6599,18 @@ class RestoFloor {
 	// Each method holds one amount; several methods make a split payment. The server checks it all
 	// again (settle), with the amount the cashier saw.
 	// customer: this bill's customer (D-322), chosen on the card; none: the order's on its first bill.
-	async pay(lines, customer) {
+	// here: the bill as this device worked it out, paid with no connection (pay_here, D-377).
+	async pay(lines, customer, here) {
 		const o = this.order;
-		const bill = await call("get_bill", { order: o.name, lines: lines ? JSON.stringify(lines) : null, customer: customer || null }, true);
+		const bill =
+			here ||
+			(await call(
+				"get_bill",
+				{ order: o.name, lines: lines ? JSON.stringify(lines) : null, customer: customer || null },
+				true,
+				// Too slow to answer: paid on this device instead, when it may be.
+				!lines && this.can_pay_here() ? 20000 : undefined
+			));
 		// A packaging or consumable short in stock: said before the money is taken (D-224).
 		if (bill.stock_warning) frappe.msgprint({ message: bill.stock_warning, indicator: "orange", title: __("Stock") });
 		const modes = bill.payment_modes;
@@ -6371,6 +6621,7 @@ class RestoFloor {
 		let on_account = false;
 		// The answer to Complete did not arrive: the amounts stay as sent until it is pressed again.
 		let unsure = false;
+		let sent = null;
 		// One id per dialog: a retried click after a lost answer returns the same invoice (the server
 		// checks it is the same amounts on the same methods).
 		const request_id = frappe.utils.get_random(20);
@@ -6378,7 +6629,7 @@ class RestoFloor {
 		// guests may still be waiting for a dish; «Pay and Free the Table» frees it with the payment.
 		const free_btn = o.order_type === "Dine In" && !!o.resto_table && !lines;
 		// A coupon goes on before any part is paid (D-367).
-		const with_coupon = !lines && !flt(o.invoiced_total) && (this.floor.coupons || o.coupon);
+		const with_coupon = !here && !lines && !flt(o.invoiced_total) && (this.floor.coupons || o.coupon);
 		const P = cint((frappe.boot.sysdefaults || {}).currency_precision) || 2;
 		const EPS = 0.5 / 10 ** P;
 		const round = (v) => flt(v, P);
@@ -6397,6 +6648,29 @@ class RestoFloor {
 		// What the highlighted method needs to complete the bill, with the other methods' amounts.
 		const need = () => Math.max(round(due() - (paid() - flt(amounts[current]))), 0);
 		const busy = () => !!this._settling || unsure;
+		// Taken on a device with no connection and not billed then (D-377): the card starts with it, less
+		// the change given back.
+		const before = !lines && bill.offline_paid;
+		if (before) {
+			let change = before.payments.reduce((s, p) => s + flt(p.amount), 0) - flt(before.amount);
+			before.payments.forEach((p) => {
+				const i = modes.findIndex((m) => m.mode_of_payment === p.mode_of_payment);
+				if (i < 0) return;
+				const back = is_cash(i) ? Math.min(Math.max(change, 0), flt(p.amount)) : 0;
+				change -= back;
+				amounts[i] = round(amounts[i] + flt(p.amount) - back);
+			});
+		}
+		const told = here
+			? [
+					__("No connection: the payment is kept on this device and billed by itself once the server answers.", null, "Resto Offline"),
+					bill.estimate ? __("The total is an estimate: if the server's bill differs, the payment is listed for review.", null, "Resto Offline") : "",
+			  ]
+					.filter(Boolean)
+					.join(" ")
+			: before
+			? __("{0} was taken for this order with no connection by {1}, and not billed. It is entered here: do not take it again.", [money(before.amount), esc(before.user_name)], "Resto Offline")
+			: "";
 		let quicks = [];
 		const quick = () => {
 			const n = need();
@@ -6427,7 +6701,7 @@ class RestoFloor {
 		};
 		const fit_ns = `resize.rfpay${frappe.utils.get_random(6)}`;
 		const where = o.order_type === "Dine In" ? __("Table {0}", [esc(o.resto_table)], "Resto") : __(o.order_type, null, "Resto");
-		d.set_title(`${lines ? __("Pay Selected Items") : __("Payment")} · ${esc(o.name)}`);
+		d.set_title(`${lines ? __("Pay Selected Items") : __("Payment")} · ${o.temp ? temp_label(o) : esc(o.name)}`);
 		const items = bill.items
 			.map((i) => `<div class="rf-prow"><span>${esc(i.item_name)} × ${fmt_qty(i.qty)}</span><span class="rf-spacer"></span><span>${money(i.amount)}</span></div>`)
 			.join("");
@@ -6435,10 +6709,15 @@ class RestoFloor {
 		$w.html(`
 			<div class="rf-root rf-pay">
 				<section class="rf-pbill">
-					<div class="rf-muted">${where} · ${esc(o.name)}</div>
+					<div class="rf-muted">${where} · ${o.temp ? temp_label(o) : esc(o.name)}</div>
+					${told ? `<div class="rf-warn rf-ptold">${told}</div>` : ""}
 					${bill.per_bill ? `<div class="rf-muted small">${__("This bill's customer: each bill of a split has its own")}</div>` : ""}
 					${
-						bill.registered_customer
+						here
+							? o.customer_name
+								? `<div class="rf-pcust"><div class="rf-pcwho"><b>${esc(o.customer_name)}</b></div></div>`
+								: ""
+							: bill.registered_customer
 							? `<div class="rf-pcust"><div class="rf-pcwho"><b>${esc(bill.customer_name || bill.registered_customer)}</b>
 								<small><span class="rf-cbadge g">${__("Registered Customer")}</span>${bill.customer_phone ? ` <bdi dir="ltr">${esc(bill.customer_phone)}</bdi>` : ""}</small></div>
 								<span class="rf-spacer"></span><button class="rf-btn rf-sm" data-p="customer">${__("Change Customer")}</button></div>`
@@ -6492,7 +6771,7 @@ class RestoFloor {
 						<button class="rf-btn rf-lg" data-p="exact"><span>${__("Exact Amount in Cash")}</span><kbd dir="ltr">Enter</kbd></button>
 						<button class="rf-btn rf-btn-p rf-lg rf-pdone" data-p="done"></button>
 					</div>
-					${free_btn || !lines ? `<div class="rf-pmore">${free_btn ? `<button class="rf-btn rf-pfree" data-p="done_free">${ICON.served}<span>${__("Pay and Free the Table")}</span></button>` : ""}${lines ? "" : `<button class="rf-btn rf-psplit" data-p="split">${__("Split by Items")}</button>`}${with_coupon ? `<button class="rf-btn rf-psplit" data-p="coupon">${o.coupon ? __("Change the Coupon") : __("Coupon")}</button>` : ""}</div>` : ""}
+					${free_btn || !lines ? `<div class="rf-pmore">${free_btn ? `<button class="rf-btn rf-pfree" data-p="done_free">${ICON.served}<span>${__("Pay and Free the Table")}</span></button>` : ""}${lines || here ? "" : `<button class="rf-btn rf-psplit" data-p="split">${__("Split by Items")}</button>`}${with_coupon ? `<button class="rf-btn rf-psplit" data-p="coupon">${o.coupon ? __("Change the Coupon") : __("Coupon")}</button>` : ""}</div>` : ""}
 					</div>
 				</section>
 			</div>`);
@@ -6591,7 +6870,11 @@ class RestoFloor {
 			if (unsure) note = __("The answer did not arrive. Press Complete Payment again to check: the bill is not taken twice.");
 			else if (over) note = __("Card and bank payments cannot be more than the bill; only cash can give change");
 			let action = "";
-			if (unsure || over) note = esc(note);
+			if (unsure || over) {
+				note = esc(note);
+				// The server is away: finished on this device with the same id, so it is billed once (D-377).
+				if (unsure && sent && sent.can_keep) action = ` <button class="rf-btn rf-sm" data-p="keep">${__("Complete Without a Connection", null, "Resto Offline")}</button>`;
+			}
 			else if (rest > EPS && paid() > EPS && !bill.on_account_customer && bill.allow_partial_payment && !bill.registered_customer) {
 				// The way out right here, not in another dialog (D-317).
 				note = esc(__("A rest cannot stay on the walk-in customer: register them as a customer first"));
@@ -6641,6 +6924,11 @@ class RestoFloor {
 			if ((rest > EPS && !owed) || non_cash() > due() + EPS) return;
 			// What is sent is what was on the screen when Complete was pressed.
 			const payments = modes.map((m, i) => ({ mode_of_payment: m.mode_of_payment, amount: round(amounts[i]) }));
+			if (here) {
+				d.hide();
+				return this.take_here(o, bill, payments, request_id, free_table);
+			}
+			sent = { payments, free_table, can_keep: !lines && !owed && !points && this.can_pay_here() };
 			this._settling = true;
 			draw();
 			let r;
@@ -6721,6 +7009,10 @@ class RestoFloor {
 			if (p === "done") return settle();
 			if (p === "done_free") return settle(true);
 			if (p === "exact") return exact_cash();
+			if (p === "keep" && unsure && !this._settling) {
+				d.hide();
+				return this.take_here(o, bill, sent.payments, request_id, sent.free_table);
+			}
 			if (busy()) return;
 			if (p === "points") return ask_points();
 			if (p === "points_off") return use_points(0);
@@ -7239,6 +7531,7 @@ class RestoFloor {
 		.rf-irate.rf-was { text-decoration:line-through; opacity:.6; }
 		.rf-temp { background:var(--rs-held-soft); color:var(--rs-held-ink); border:1px dashed var(--rs-held); }
 		.rf-offline.rf-offline-full { background:var(--rs-danger-soft); color:var(--rs-danger-ink); font-weight:700; }
+		.rf-ptold { margin:6px 0; padding:6px 10px; border-radius:8px; background:var(--rs-held-soft); }
 		.rf-offrev ul { padding-inline-start:18px; } .rf-offrow { margin-bottom:8px; } .rf-offrow .btn { margin-top:4px; }
 		.rf-card-busy > * { opacity:.45; }
 		.rf-card-busy::after { content:""; position:absolute; inset-inline-start:50%; top:50%; width:26px; height:26px; margin:-13px; border:3px solid var(--rs-line); border-top-color:var(--rs-saffron); border-radius:50%; animation:rf-spin .8s linear infinite; } .rf-btn.rf-busy:disabled { opacity:.85; cursor:progress; }

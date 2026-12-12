@@ -555,6 +555,10 @@ def _by_mode(payments):
 	return out
 
 
+class BillChanged(frappe.ValidationError):
+	"""The bill is not the one the payment was taken for."""
+
+
 def settle(order, payments, lines=None, expected=None, request_id=None, on_account=0, approver=None, pin=None, customer=None, points=0):
 	"""Create and submit the POS Sales Invoice, then mark the billed lines.
 
@@ -609,7 +613,8 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 		frappe.throw(
 			_("The bill changed to {0} since it was shown. Check it and take the payment again.").format(
 				frappe.format(payable, "Currency")
-			)
+			),
+			BillChanged,
 		)
 	loyalty.put(si, order, registered_customer(order, si.customer), points, approver, pin)
 	if cint(on_account):
@@ -671,7 +676,9 @@ def settle(order, payments, lines=None, expected=None, request_id=None, on_accou
 	# Only a newly paid invoice prints; a retried click (request_id) returned earlier.
 	from resto.resto import printing
 
-	printing.queue_receipt(si.name, order.pos_profile)
+	# Paid on a device with no connection (D-377): the guest left with the receipt it printed.
+	if not frappe.flags.resto_paid_offline:
+		printing.queue_receipt(si.name, order.pos_profile)
 	return si
 
 

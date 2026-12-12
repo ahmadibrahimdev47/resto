@@ -5,7 +5,8 @@ two devices never clash). Its first change in the device's outbox (D-213) is syn
 sent once the server answers: it makes the real order, once (the device's id is the key of its
 Resto Offline Log row, so a retry or two requests at once make one order), and answers with the
 real name; the device then sends the order's other changes (dishes, kitchen tickets printed on
-the device, D-219) to it. What was saved with something to look at, and what the server refused,
+the device, D-219) to it. A bill paid on the device (D-377) follows them: settle_offline bills it
+once, as it was paid, or keeps the money taken on record for review. What was saved with something to look at, and what the server refused,
 is listed in «مراجعة ما بعد الانقطاع».
 """
 
@@ -13,13 +14,15 @@ import json
 
 import frappe
 from frappe import _
-from frappe.utils import add_days, cint, get_datetime, now_datetime
+from frappe.utils import add_days, cint, flt, get_datetime, now_datetime
 
 from resto.resto.utils import CASHIER, HOST, WAITER, get_settings, has_role, require_role
 
 ACTIVE = ("Open", "Bill Requested")
 # In a log's details: dishes on a device's paper that are not on the order.
 PRINTED_LEFT = "printed_left"
+# In a log's details: a bill paid on a device.
+PAYMENT = "settle_offline"
 ORDER_TYPES = ("Dine In", "Takeaway", "Delivery")
 # A device's clock is trusted for when it opened the order, within these bounds.
 MAX_AGE_DAYS = 3
@@ -300,6 +303,212 @@ def log_printed_left(order, left, printed_at=None):
 	log.insert()
 
 
+# --------------------------------------------------------------------------- payment (D-377)
+
+
+def payment_modes(settings=None):
+	"""The payment methods of a bill, as billing.bill_preview gives them, for a bill paid on a device
+	while the server is away."""
+	from resto.resto import sources
+
+	profile = (settings or get_settings()).pos_profile
+	if not profile:
+		return []
+	rows = frappe.get_all(
+		"POS Payment Method",
+		filters={"parent": profile, "parenttype": "POS Profile"},
+		fields=["mode_of_payment", "default"],
+		order_by="idx asc",
+	)
+	allowed = sources.bill_modes([r.mode_of_payment for r in rows])
+	out = []
+	for r in rows:
+		mode = frappe.get_cached_value("Mode of Payment", r.mode_of_payment, ["type", "enabled"], as_dict=True)
+		if mode and mode.enabled and r.mode_of_payment in allowed:
+			out.append({"mode_of_payment": r.mode_of_payment, "type": mode.type, "default": cint(r.default)})
+	return out
+
+
+def _real_order(order):
+	"""The order of a name or of a device's temporary number, or None."""
+	if order and frappe.db.exists("Resto Order", order):
+		return order
+	return frappe.db.get_value("Resto Order", {"offline_no": order.removeprefix("OFF-")}, "name") if order else None
+
+
+def _money(value):
+	return frappe.format(flt(value), "Currency")
+
+
+def _paid_text(payments, amount):
+	"""«Paid on the device: 250 (Cash 300, change 50)»."""
+	taken = [p for p in payments if flt(p.get("amount"))]
+	parts = [f"{_(p.get('mode_of_payment') or '')} {_money(p.get('amount'))}" for p in taken]
+	change = sum(flt(p.get("amount")) for p in taken) - flt(amount)
+	if change > 0.005:
+		parts.append(_("change {0}", context="Resto Offline").format(_money(change)))
+	return _("Paid on the device with no connection: {0} ({1})").format(_money(amount), "، ".join(parts))
+
+
+def _payment_answer(name, lock=False):
+	row = frappe.db.get_value(
+		"Resto Offline Log", name, ["kind", "status", "resto_order", "sales_invoice", "message"], as_dict=True, for_update=lock
+	)
+	if not row or row.kind != "Payment":
+		return None
+	return {
+		"order": row.resto_order,
+		"sales_invoice": row.sales_invoice,
+		"review": int(row.status in ("Needs Review", "Failed")),
+		"message": row.message,
+	}
+
+
+def _bill(order, payments, expected, request_id, free_table=0):
+	"""Bill an order for the money a device took: that amount exactly, on the same methods."""
+	from resto.resto import billing, floor
+
+	doc = frappe.get_doc("Resto Order", order)
+	# A takeaway paid first is sent to the kitchen by the payment: here the device printed the
+	# ticket, so a dish still unsent is one whose ticket was refused, not one to cook again.
+	unsent = [d.item_name for d in doc.active_lines() if d.kitchen_status == "Not Sent"] if doc.status in ACTIVE else []
+	if unsent:
+		frappe.throw(_("Send these items to the kitchen or remove them first: {0}").format(", ".join(unsent)))
+	kept = frappe.flags.resto_paid_offline
+	frappe.flags.resto_paid_offline = 1
+	try:
+		return floor.settle(
+			order, json.dumps(payments), expected=flt(expected), request_id=request_id, free_table=free_table
+		)["sales_invoice"]
+	except billing.BillChanged:
+		payable = billing.payable_amount(billing.build_invoice(frappe.get_doc("Resto Order", order)))
+		frappe.throw(
+			_("The bill on the server is {0}, and {1} was taken for it. Correct the order, or settle the difference with the guest.").format(
+				_money(payable), _money(expected)
+			)
+		)
+	finally:
+		frappe.flags.resto_paid_offline = kept
+
+
+@frappe.whitelist(methods=["POST"])
+def settle_offline(
+	order, payments, expected, request_id, free_table=0, paid_at=None, device=None, temp_no=None, view=0, op=None
+):
+	"""Bill, once, an order paid on a device while the server was away.
+
+	The money is in the drawer already, so it is never refused: billed as it was paid, or, when the
+	bill is another one now, the shift is closed or stock is short, the order stays as it is and the
+	payment is listed for review with what was taken and why it was not billed. request_id: the
+	payment's id on the device, also the key of its log row and of the invoice."""
+	require_role(CASHIER)
+	request_id = _ref(request_id, _("payment id"))
+	done = _payment_answer(request_id)
+	if done:
+		return done
+	payments = [
+		{"mode_of_payment": p.get("mode_of_payment"), "amount": flt(p.get("amount"))}
+		for p in (json.loads(payments) if isinstance(payments, str) else payments or [])
+	]
+	real = _real_order(order)
+	paid_text = _paid_text(payments, expected)
+	# The log row first (as for an order): a second request for the same payment waits here.
+	log = frappe.get_doc(
+		{
+			"doctype": "Resto Offline Log",
+			"offline_ref": request_id,
+			"kind": "Payment",
+			"status": "Synced",
+			"resto_order": real,
+			"temp_no": (frappe.db.get_value("Resto Order", real, "offline_no") if real else None)
+			or (temp_no or "").removeprefix("OFF-")[:40],
+			"user": frappe.session.user,
+			"device": (device or "")[:40],
+			"made_at": _made_at(paid_at),
+			"synced_at": now_datetime(),
+			"paid_amount": flt(expected),
+			"message": paid_text,
+			"details": json.dumps(
+				{
+					"method": PAYMENT,
+					"args": {"payments": payments, "expected": flt(expected), "free_table": cint(free_table)},
+				}
+			),
+		}
+	)
+	log.flags.ignore_permissions = True
+	try:
+		log.insert()
+	except frappe.DuplicateEntryError:
+		done = _payment_answer(request_id, lock=True)
+		if done:
+			return done
+		raise
+	told = len(frappe.message_log)
+	frappe.db.savepoint("resto_offline_payment")
+	try:
+		if not real:
+			frappe.throw(_("The order {0} is not on the server").format(order))
+		invoice = _bill(real, payments, expected, request_id, free_table)
+	except (frappe.QueryDeadlockError, frappe.QueryTimeoutError):
+		raise  # not billed and not logged: the device sends it again
+	except Exception as e:
+		frappe.db.rollback(save_point="resto_offline_payment")
+		# Nothing of the bill that was undone is printed or announced.
+		frappe.db.after_commit.reset()
+		frappe.local.message_log = frappe.message_log[:told]
+		if not isinstance(e, frappe.ValidationError | frappe.PermissionError):
+			frappe.log_error(title=_("Offline payment {0} was not billed").format(request_id))
+		why = frappe.utils.strip_html(str(e))[:1000] or type(e).__name__
+		log.db_set({"status": "Failed", "message": f"{paid_text}\n{why}"}, update_modified=False)
+		return _payment_answer(request_id)
+	log.db_set("sales_invoice", invoice, update_modified=False)
+	return _payment_answer(request_id)
+
+
+def _waiting_payments(order):
+	return frappe.get_all(
+		"Resto Offline Log",
+		filters={"resto_order": order, "kind": "Payment", "status": ("in", ("Needs Review", "Failed"))},
+		fields=["name", "paid_amount", "made_at", "user", "details"],
+		order_by="made_at asc",
+	)
+
+
+def paid_waiting(order):
+	"""What devices took for this order with no connection and is not billed yet: the payment card
+	says so and starts with those amounts, so the guest's money is not asked for twice."""
+	rows = _waiting_payments(order)
+	if not rows:
+		return None
+	payments = []
+	for r in rows:
+		payments += (json.loads(r.details or "{}").get("args") or {}).get("payments") or []
+	return {
+		"amount": sum(flt(r.paid_amount) for r in rows),
+		"made_at": rows[0].made_at,
+		"user_name": frappe.utils.get_fullname(rows[0].user) if rows[0].user else "",
+		"payments": payments,
+	}
+
+
+def payment_billed(order, invoice):
+	"""The order was billed on the payment card after its offline payment was not: the row is fixed."""
+	for r in _waiting_payments(order):
+		frappe.db.set_value(
+			"Resto Offline Log",
+			r.name,
+			{
+				"status": "Fixed",
+				"sales_invoice": invoice,
+				"fixed_by": frappe.session.user,
+				"fixed_at": now_datetime(),
+				"fix_note": _("Billed as {0}").format(invoice),
+			},
+			update_modified=False,
+		)
+
+
 @frappe.whitelist(methods=["POST"])
 def log_refused(op, order=None, method=None, label=None, message=None, made_at=None, device=None, details=None):
 	"""A change made with no connection that the server refused once it answered (an item taken off
@@ -308,19 +517,27 @@ def log_refused(op, order=None, method=None, label=None, message=None, made_at=N
 	op = _ref(op, _("change id"))
 	if frappe.db.exists("Resto Offline Log", op):
 		return op
-	real = order if order and frappe.db.exists("Resto Order", order) else None
-	if not real and order:
-		real = frappe.db.get_value("Resto Order", {"offline_no": order.removeprefix("OFF-")}, "name")
+	real = _real_order(order)
 	try:
 		payload = json.loads(details) if isinstance(details, str) else details
 	except ValueError:
 		payload = None
+	# Money taken for an order the server would not save (D-377).
+	paid = payload if isinstance(payload, dict) and (method or "").endswith(PAYMENT) else None
+	if paid:
+		method = PAYMENT
+		try:
+			paid["payments"] = json.loads(paid.get("payments") or "[]") if isinstance(paid.get("payments"), str) else paid.get("payments") or []
+		except ValueError:
+			paid["payments"] = []
+		label = _paid_text(paid["payments"], paid.get("expected"))
 	log = frappe.get_doc(
 		{
 			"doctype": "Resto Offline Log",
 			"offline_ref": op,
-			"kind": "Change",
+			"kind": "Payment" if paid else "Change",
 			"status": "Failed",
+			"paid_amount": flt(paid.get("expected")) if paid else 0,
 			"resto_order": real,
 			"temp_no": (order or "").removeprefix("OFF-")[:40] if not real else frappe.db.get_value("Resto Order", real, "offline_no"),
 			"user": frappe.session.user,
@@ -360,16 +577,20 @@ def review():
 		order_by="creation desc",
 		limit=50,
 	)
+	cashier = has_role(CASHIER)
 	for r in rows:
 		r.retry = 0
 		try:
 			d = json.loads(r.details or "{}")
 		except ValueError:
 			d = {}
-		r.retry = int(r.kind == "Change" and d.get("method") == "add_items" and bool(r.resto_order))
+		if r.kind == "Payment":
+			r.retry = int(cashier and frappe.db.get_value("Resto Order", r.resto_order, "status") in ACTIVE) if r.resto_order else 0
+		else:
+			r.retry = int(r.kind == "Change" and d.get("method") == "add_items" and bool(r.resto_order))
 		r.pop("details", None)
 		r.user_name = frappe.utils.get_fullname(r.user) if r.user else ""
-	return {"open": rows, "done": done, "can_fix": int(has_role(CASHIER))}
+	return {"open": rows, "done": done, "can_fix": int(cashier)}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -388,15 +609,22 @@ def mark_fixed(name, note=None):
 @frappe.whitelist(methods=["POST"])
 def retry(name):
 	"""Adds again the dishes of a refused add_items change (now that the reason may be gone): the
-	server checks them as for any new dish; done, the row is fixed."""
+	server checks them as for any new dish; done, the row is fixed. Or bills again a payment taken on a
+	device that was not billed (the shift is open now, the stock or the order was corrected)."""
 	require_role(WAITER, CASHIER)
 	log = frappe.get_doc("Resto Offline Log", name)
-	if log.status != "Failed" or log.kind != "Change" or not log.resto_order:
+	if log.status != "Failed" or log.kind not in ("Change", "Payment") or not log.resto_order:
 		frappe.throw(_("This row cannot be sent again"))
 	try:
 		d = json.loads(log.details or "{}")
 	except ValueError:
 		d = {}
+	if d.get("method") == PAYMENT:
+		require_role(CASHIER)
+		args = d.get("args") or {}
+		# Billed, the row is fixed with it (payment_billed).
+		_bill(log.resto_order, args.get("payments") or [], args.get("expected"), log.name, args.get("free_table"))
+		return frappe.db.get_value("Resto Offline Log", log.name, "status")
 	if d.get("method") != "add_items":
 		frappe.throw(_("This row cannot be sent again"))
 	from resto.resto.floor import add_items

@@ -6,7 +6,7 @@ import frappe
 from frappe import _
 from frappe.utils import add_to_date, cint, flt, get_datetime, now_datetime, nowdate
 
-from resto.resto import approval, billing, combos, coupons, delivery, kitchen, loyalty, offers, open_price, packaging, pricing, printing, shift, sides, sold_out
+from resto.resto import approval, billing, combos, coupons, delivery, kitchen, loyalty, offers, offline, open_price, packaging, pricing, printing, shift, sides, sold_out
 from resto.resto.doctype.resto_modifier_group.resto_modifier_group import groups_for_item
 from resto.resto.doctype.resto_order.resto_order import ACTIVE, default_service_percent, discount_limit
 from resto.resto.utils import (
@@ -222,6 +222,8 @@ def get_floor():
 		"refresh_seconds": cint(settings.screen_refresh_seconds) or 15,
 		# Full offline mode (D-360): new orders and kitchen tickets on the device while the server is away.
 		"full_offline": cint(settings.get("full_offline")),
+		# The payment methods, for a bill paid on the device meanwhile (D-377).
+		"payment_modes": offline.payment_modes(settings) if cint(settings.get("full_offline")) and has_role(CASHIER) else [],
 		"server_time": str(now),
 		# No kitchen screen moves the dishes: the order screen shows the kitchen state buttons (D-293).
 		"kitchen_printers_only": cint(settings.get("kitchen_printers_only")),
@@ -748,8 +750,6 @@ def create_order(
 	a temporary order when the answer was too slow, the order is this same one (D-370)."""
 	require_role(WAITER, CASHIER)
 	shift.require_ordering()
-	from resto.resto import offline
-
 	offline_id = offline._ref(offline_id, _("offline id")) if offline_id and offline.full_offline_on() else None
 	if offline_id:
 		made = offline.claim(offline_id)
@@ -1126,9 +1126,7 @@ def _note_printed_here(order, tickets, printed_at):
 				", ".join(f"{v:g} × {names[k]}" for k, v in left.items())
 			),
 		)
-		from resto.resto.offline import log_printed_left
-
-		log_printed_left(order, left, printed_at)
+		offline.log_printed_left(order, left, printed_at)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1840,7 +1838,10 @@ def get_bill(order, lines=None, customer=None):
 	bill, the walk-in customer after it."""
 	require_role(WAITER, CASHIER)
 	doc = frappe.get_doc("Resto Order", order)
-	return billing.bill_preview(doc, _loads(lines), customer or None)
+	bill = billing.bill_preview(doc, _loads(lines), customer or None)
+	# Money a device took for this order with no connection and that is not billed yet (D-377).
+	bill["offline_paid"] = offline.paid_waiting(doc.name)
+	return bill
 
 
 @frappe.whitelist(methods=["POST"])
@@ -1920,7 +1921,10 @@ def settle(
 		customer=customer,
 		points=points,
 	)
-	return _settle_result(doc, si)
+	result = _settle_result(doc, si)
+	if result["status"] == "Paid":
+		offline.payment_billed(doc.name, si.name)
+	return result
 
 
 def _settle_result(doc, si):

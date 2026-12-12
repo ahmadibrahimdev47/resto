@@ -253,7 +253,7 @@
    "fieldname": "full_offline",
    "fieldtype": "Check",
    "label": "Full Offline Mode",
-   "description": "When the server cannot be reached (the server machine restarting, hung or being updated), the cashier's floor screen keeps working: new orders take a temporary number, the kitchen ticket prints on the device, and everything is saved by itself, in order, once the server answers again. «مراجعة ما بعد الانقطاع» lists what was saved and what needs a look. The menu, prices and tables are the ones read at the last load."
+   "description": "When the server cannot be reached (the server machine restarting, hung or being updated), the cashier's floor screen keeps working: new orders take a temporary number, the kitchen ticket prints on the device, the cashier takes payments and prints a receipt, and everything is saved by itself, in order, once the server answers again. «مراجعة ما بعد الانقطاع» lists what was saved and what needs a look. The menu, prices and tables are the ones read at the last load."
   },
   {
    "fieldname": "waste_account",
@@ -1008,7 +1008,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 10:00:00.000000",
+ "modified": "2026-12-12 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Settings",

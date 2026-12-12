@@ -11,6 +11,8 @@
   "kind",
   "resto_order",
   "temp_no",
+  "sales_invoice",
+  "paid_amount",
   "column_break_1",
   "user",
   "device",
@@ -41,7 +43,7 @@
    "fieldname": "kind",
    "fieldtype": "Select",
    "label": "What",
-   "options": "Order\nChange",
+   "options": "Order\nChange\nPayment",
    "read_only": 1,
    "in_list_view": 1,
    "in_standard_filter": 1
@@ -61,6 +63,22 @@
    "label": "Temporary No.",
    "read_only": 1,
    "in_list_view": 1
+  },
+  {
+   "fieldname": "sales_invoice",
+   "fieldtype": "Link",
+   "label": "Sales Invoice",
+   "options": "Sales Invoice",
+   "read_only": 1,
+   "depends_on": "eval:doc.kind == 'Payment'"
+  },
+  {
+   "fieldname": "paid_amount",
+   "fieldtype": "Currency",
+   "label": "Paid on the Device",
+   "read_only": 1,
+   "depends_on": "eval:doc.kind == 'Payment'",
+   "description": "The bill as the device worked it out and took the money for it."
   },
   {
    "fieldname": "column_break_1",
@@ -151,7 +169,7 @@
  "is_submittable": 0,
  "istable": 0,
  "links": [],
- "modified": "2026-12-11 10:00:00.000000",
+ "modified": "2026-12-12 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Resto",
  "name": "Resto Offline Log",
