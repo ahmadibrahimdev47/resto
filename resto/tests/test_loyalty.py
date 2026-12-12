@@ -263,6 +263,9 @@ class TestLoyalty(IntegrationTestCase):
 		self.assertEqual(self.cash_back(self.returned(si)), flt(si.rounded_total or si.grand_total))
 
 	def test_a_bill_on_account_is_not_refunded_as_cash(self):
+		was = frappe.db.get_value("POS Profile", fx.PROFILE, "allow_partial_payment")
+		self.addCleanup(lambda: frappe.db.set_value("POS Profile", fx.PROFILE, "allow_partial_payment", was))
+		frappe.db.set_value("POS Profile", fx.PROFILE, "allow_partial_payment", 1)
 		si, _r = self.pay(self.order(), cash=50, on_account=1)
 		self.assertGreater(flt(si.outstanding_amount), 0)
 		self.assertEqual(self.cash_back(self.returned(si)), 50)
