@@ -211,6 +211,62 @@ class TestLoyalty(IntegrationTestCase):
 		ret.cancel()
 		self.assertGreater(self.balance(), 30)
 
+	def returned(self, si, qty=None, cash=None):
+		"""A return as the desk form sends it: the payment row filled with the whole amount again."""
+		from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
+
+		ret = make_sales_return(si.name)
+		if qty:
+			for d in ret.items:
+				d.qty = -qty
+			ret.calculate_taxes_and_totals()
+		ret.set("payments", [{"mode_of_payment": "Cash", "amount": -cash if cash else flt(ret.rounded_total or ret.grand_total)}])
+		ret.insert()
+		ret.submit()
+		ret.reload()
+		return ret
+
+	def cash_back(self, ret):
+		"""What left the drawer's account, by the ledger."""
+		account = frappe.db.get_value("Sales Invoice Payment", {"parent": ret.return_against}, "account")
+		return flt(
+			frappe.db.sql(
+				"select sum(credit) - sum(debit) from `tabGL Entry` where voucher_no = %s and account = %s and is_cancelled = 0",
+				(ret.name, account),
+			)[0][0],
+			2,
+		)
+
+	def test_what_was_paid_with_points_is_never_refunded_as_cash(self):
+		self.earned(40)
+		si, _r = self.pay(self.order(), points=10)  # worth 5
+		total = flt(si.rounded_total or si.grand_total)
+		ret = self.returned(si)
+		self.assertEqual(-sum(flt(p.amount) for p in ret.payments), flt(total - 5, 2))
+		self.assertEqual(self.cash_back(ret), flt(total - 5, 2))
+		self.assertEqual(flt(ret.outstanding_amount), -5, "credit on the customer's account")
+
+	def test_returns_in_parts_pay_back_no_more_than_the_bill_received(self):
+		self.earned(40)
+		si, _r = self.pay(self.order(qty=4), points=10)
+		total = flt(si.rounded_total or si.grand_total)
+		first, second = self.returned(si, qty=2), self.returned(si, qty=2)
+		self.assertEqual(self.cash_back(first), -flt(first.rounded_total or first.grand_total), "covered by the money received")
+		self.assertEqual(self.cash_back(second), flt(total - 5 - self.cash_back(first), 2))
+
+	def test_a_lower_refund_and_a_bill_with_no_points_stay_as_they_are(self):
+		self.earned(40)
+		si, _r = self.pay(self.order(), points=10)
+		self.assertEqual(self.cash_back(self.returned(si, cash=50)), 50)
+		si, _r = self.pay(self.order(), cash=500)  # with change
+		self.assertGreater(flt(si.change_amount), 0)
+		self.assertEqual(self.cash_back(self.returned(si)), flt(si.rounded_total or si.grand_total))
+
+	def test_a_bill_on_account_is_not_refunded_as_cash(self):
+		si, _r = self.pay(self.order(), cash=50, on_account=1)
+		self.assertGreater(flt(si.outstanding_amount), 0)
+		self.assertEqual(self.cash_back(self.returned(si)), 50)
+
 	def test_a_cancelled_bill_gives_the_points_back(self):
 		self.earned(40)
 		si, _r = self.pay(self.order(), points=10)

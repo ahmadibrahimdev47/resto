@@ -737,6 +737,53 @@ def before_sales_invoice_cancel(doc, method=None):
 		frappe.throw(_("Only a Resto Manager can cancel a restaurant bill"), frappe.PermissionError)
 
 
+def cap_refund(doc, method=None):
+	"""Before a return of a floor bill is validated: it pays back no more than the money received for
+	that bill (D-380). ERPNext's form fills the payment row with the whole bill again, so what was paid
+	with points, or never paid, would leave the drawer as cash. The rest stays as credit on the
+	customer's account. An amount typed lower is kept."""
+	if not cint(doc.is_return) or not cint(doc.is_pos) or not doc.return_against:
+		return
+	orig = frappe.db.get_value("Sales Invoice", doc.return_against, ["resto_order", "change_amount"], as_dict=True)
+	if not orig or not orig.resto_order:
+		return
+	given = -sum(flt(p.amount) for p in doc.payments)
+	if given <= 0:
+		return
+	at_till = frappe.db.sql(
+		"select sum(amount) from `tabSales Invoice Payment` where parenttype = 'Sales Invoice' and parent = %s", doc.return_against
+	)[0][0]
+	# The debt collected later.
+	later = frappe.db.sql(
+		"""select -sum(amount) from `tabPayment Ledger Entry`
+		where delinked = 0 and account_type = 'Receivable' and against_voucher_type = 'Sales Invoice'
+			and against_voucher_no = %s and voucher_type in ('Payment Entry', 'Journal Entry')""",
+		doc.return_against,
+	)[0][0]
+	before = frappe.db.sql(
+		"""select -sum(p.amount) from `tabSales Invoice Payment` p join `tabSales Invoice` si on si.name = p.parent
+		where p.parenttype = 'Sales Invoice' and si.docstatus = 1 and si.is_return = 1 and si.return_against = %s
+			and si.name != %s""",
+		(doc.return_against, doc.name or ""),
+	)[0][0]
+	left = max(flt(flt(at_till) - flt(orig.change_amount) + flt(later) - flt(before), 2), 0)
+	over = flt(given - left, 2)
+	if over <= 0:
+		return
+	for p in reversed(doc.payments):
+		cut = min(max(-flt(p.amount), 0), over)
+		p.amount = flt(flt(p.amount) + cut, 2)
+		over = flt(over - cut, 2)
+	doc.flags.resto_refund_capped = True
+	frappe.msgprint(
+		_("Only the money received for the bill {0} is paid back: {1}. The rest stays as credit on the customer's account.").format(
+			doc.return_against, frappe.format(left, "Currency")
+		),
+		indicator="orange",
+		alert=True,
+	)
+
+
 def validate_sales_invoice(doc, method=None):
 	# The shift is set by settling (or on submit, below): never typed or sent in by hand.
 	if doc.get("resto_shift") and not doc.flags.resto_shift_set and doc.docstatus != 2:

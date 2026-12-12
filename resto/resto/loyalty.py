@@ -165,7 +165,7 @@ def on_return(doc, method=None):
 		"Sales Invoice", doc.return_against, ["grand_total", "redeem_loyalty_points", "loyalty_amount"], as_dict=True
 	)
 	used = flt(orig.loyalty_amount) if cint(orig.redeem_loyalty_points) else 0
-	if used:
+	if used and not doc.flags.get("resto_refund_capped"):  # billing.cap_refund said it
 		frappe.msgprint(
 			_("{0} of the bill {1} was paid with loyalty points, so only the money paid is refunded: anything above it stays as credit on the customer's account.").format(
 				frappe.format(used, "Currency"), doc.return_against

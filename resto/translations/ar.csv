@@ -1067,7 +1067,7 @@
 "Resto Shift Invoice","فواتير وردية المطعم",""
 "Resto Shift Tax","ضرائب وردية المطعم",""
 "Resto Shift Expense","مصروفات وردية المطعم",""
-"Change Given","المُرتجَع للعميل",""
+"Change Given","المُرتجَع للعميل (الفكّة)",""
 "Counted Amount","المبلغ المعدود",""
 "Paid (after change)","المدفوع (بعد المُرتجَع)",""
 "Returns Total","إجمالي المرتجعات",""
@@ -2888,3 +2888,4 @@
 "Too many wrong tries: wait {0}, or until the connection is back.","محاولات خاطئة كثيرة: انتظر {0}، أو حتى عودة الاتصال.","Resto Offline"
 "Bill All My Payments Again","إعادة تسجيل فواتير مدفوعاتي كلها","Resto Offline"
 "{0} billed, {1} still listed","سُجّلت {0}، وما زالت {1} في القائمة","Resto Offline"
+"Only the money received for the bill {0} is paid back: {1}. The rest stays as credit on the customer's account.","لا يُرد إلا المبلغ المحصّل عن الفاتورة {0}: {1}. ويبقى الباقي رصيدًا للعميل في حسابه.",""
