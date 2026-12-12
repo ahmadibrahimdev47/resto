@@ -254,6 +254,8 @@ def sync_offline_order(
 			"resto_order": doc.name,
 			"status": "Needs Review" if notes else "Synced",
 			"message": "\n".join(notes) or None,
+			# Nothing but the shift to look at: done once the order is billed (payment_billed).
+			"details": json.dumps({"shift_only": 1}) if not allowed and len(notes) == 1 else None,
 		},
 		update_modified=False,
 	)
@@ -720,11 +722,18 @@ def _save_refused(name):
 
 
 def payment_billed(order, invoice):
-	"""The order was billed on the payment card after its offline payment was not: the row is fixed."""
-	for r in _waiting_payments(order):
+	"""The order is billed, on the payment card or by sending its offline payment again: the payment's row
+	is fixed, and the order's own when all it had to look at was the closed shift (D-382)."""
+	rows = [r.name for r in _waiting_payments(order)]
+	for r in frappe.get_all(
+		"Resto Offline Log", filters={"resto_order": order, "kind": "Order", "status": "Needs Review"}, fields=["name", "details"]
+	):
+		if json.loads(r.details or "{}").get("shift_only"):
+			rows.append(r.name)
+	for name in rows:
 		frappe.db.set_value(
 			"Resto Offline Log",
-			r.name,
+			name,
 			{
 				"status": "Fixed",
 				"sales_invoice": invoice,

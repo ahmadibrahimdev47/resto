@@ -464,7 +464,7 @@ def get_tickets(station=None, include_done_minutes=15):
 	fields = [
 		"name", "resto_order", "order_type", "resto_table", "station", "ticket_type", "status", "waiter",
 		"sent_at", "started_at", "ready_at", "served_at", "printed", "daily_no", "order_no", "send_round",
-		"recalled_at", "offline_no",
+		"recalled_at", "offline_no", "printed_offline",
 	]
 	cond = {"station": station} if station else {}
 	now = now_datetime()
@@ -529,6 +529,7 @@ def get_tickets(station=None, include_done_minutes=15):
 				"daily_no": t.daily_no,
 				"order_no": t.order_no,
 				"offline_no": t.offline_no,
+				"printed_offline": cint(t.printed_offline),
 				"send_round": t.send_round,
 				"recalled_at": t.recalled_at,
 				"items": [

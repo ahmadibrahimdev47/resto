@@ -63,6 +63,7 @@ class TestOfflineReport(IntegrationTestCase):
 		order, no = self.made()
 		ticket = frappe.get_all("Resto Kitchen Ticket", filters={"resto_order": order}, fields=["offline_no", "printed_offline", "printed"])
 		self.assertEqual([(t.offline_no, t.printed_offline, t.printed) for t in ticket], [(no, 1, 1)])
+		self.assertEqual([t["printed_offline"] for t in kitchen.get_tickets() if t["order"] == order], [1], "the kitchen screen says so")
 		self.assertEqual(self.rows(no)[0].result, kvi.OPEN)
 		self.pay(order)
 		invoices = frappe.get_all("Sales Invoice", filters={"resto_order": order}, fields=["name", "resto_offline_no"])

@@ -40,7 +40,7 @@ class TestOfflinePayment(IntegrationTestCase):
 		"""An order made on a device with no connection, its dishes printed there."""
 		ref = frappe.generate_hash(length=10)
 		order = offline.sync_offline_order(
-			order=f"OFF-T8-{ref}", offline_id=ref, order_type="Takeaway", customer_name="Offline Guest", device="T8", **kw
+			**{"order": f"OFF-T8-{ref}", "offline_id": ref, "order_type": "Takeaway", "customer_name": "Offline Guest", "device": "T8", **kw}
 		)["synced"]
 		floor.add_items(order, json.dumps([{"item_code": "DISH-FRIES", "qty": qty}]), kitchen_printed=1)
 		if send:
@@ -213,6 +213,21 @@ class TestOfflinePayment(IntegrationTestCase):
 		for ref, pay in (first, second):
 			self.assertEqual(len(self.invoices(self.log(ref).resto_order)), 1)
 			self.assertEqual(self.log(pay).status, "Fixed")
+
+	def test_an_order_made_with_no_shift_is_done_once_billed(self):
+		frappe.db.sql("update `tabResto Shift` set status = 'Closed' where status = 'Open'")
+		self.settings(require_pos_shift=1)
+		frappe.set_user(CASHIER)
+		plain, noted = self.made(), self.made(order_type="Dine In")  # the second lost its table too
+		rows = {o: frappe.db.get_value("Resto Offline Log", {"resto_order": o, "kind": "Order"}, "name") for o in (plain, noted)}
+		shift.open_shift(json.dumps({"Cash": 0}))
+		for order in rows:
+			self.assertEqual(self.log(rows[order]).status, "Needs Review")
+			due = self.payable(order)
+			floor.settle(order, json.dumps([{"mode_of_payment": "Cash", "amount": due}]), expected=due)
+		self.assertEqual(self.log(rows[plain]).status, "Fixed")
+		self.assertTrue(self.log(rows[plain]).sales_invoice)
+		self.assertEqual(self.log(rows[noted]).status, "Needs Review", "its other note is still to look at")
 
 	def test_a_refused_orders_dish_refused_again_is_listed(self):
 		due = self.payable(self.made())

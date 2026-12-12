@@ -2892,3 +2892,4 @@
 "They are listed with their dishes and payments in «After the Connection Was Lost»: once the reason is gone, press «Send Again» there.","تجدها بأصنافها ومدفوعاتها في «مراجعة ما بعد الانقطاع»: بعد زوال السبب اضغط «إرسال مرة أخرى» هناك.","Resto Offline"
 "Open","فتح","Resto Offline"
 "The order is saved now, but its payment is not billed yet: the reason is listed.","حُفظ الطلب الآن، لكن لم تُسجَّل فاتورة مدفوعاته بعد: السبب مذكور في القائمة.","Resto Offline"
+"Its paper was printed with no connection at {0}: check it is not made already.","طُبعت ورقتها بدون اتصال الساعة {0}: تأكد أنها لم تُحضَّر من قبل.","Resto Offline"

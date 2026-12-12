@@ -208,12 +208,17 @@ class RestoKitchen {
 							: isVoid
 								? `<button class="rk-btn rk-btn-d" data-s="Served">${__("Seen", null, "Resto")}</button>`
 								: `<button class="rk-btn rk-btn-p" data-s="${next[t.status]}">${label[t.status]}</button>`;
+					// Recorded only once the connection was back: the kitchen had its paper then (D-382).
+					const paper_note =
+						t.printed_offline && t.status === "New" && !isVoid && !t.recalled_at
+							? `<div class="rk-offline">${__("Its paper was printed with no connection at {0}: check it is not made already.", [esc((frappe.datetime.str_to_user(t.sent_at) || "").split(" ").slice(1).join(" "))], "Resto Offline")}</div>`
+							: "";
 					const chip = { New: "busy", "In Progress": "busy", Ready: "ready" }[t.status] || "plain";
 					return `<div class="rk-ticket s-${t.status.replace(/ /g, "")} ${isVoid ? "void" : ""} ${m >= this.late ? "late" : m >= this.late / 2 ? "warn" : ""}" data-name="${esc(t.name)}">
 						<div class="rk-head"><span class="rk-tno">${this.number(t)}<bdi>${where}</bdi></span><span class="rk-time" data-since="${since}">${this.time_text(m)}</span></div>
 						<div class="rk-sub">${isVoid ? `<span class="rs-chip rs-chip--void">${__("VOID")}</span>` : `<span class="rs-chip rs-chip--${chip}">${__(t.status, null, "Resto")}</span>`}
 							<span>${esc(t.station || "")}${t.waiter ? ` · ${esc(t.waiter)}` : ""}</span> ${paper}</div>
-						<div class="rk-lines">${items}</div>
+						${paper_note}<div class="rk-lines">${items}</div>
 						<div class="rk-actions">${btn}
 							${isVoid && this.can_post_waste && (t.items || []).some((d) => d.waste_open) ? `<button class="rk-btn rk-btn-w" data-waste="1">${__("Cooked: Post as Waste")}</button>` : ""}
 							<button class="rk-btn" data-print="1">${t.printed ? __("Reprint") : __("Print", null, "Resto")}</button></div>
@@ -706,6 +711,7 @@ class RestoKitchen {
 		.rk-voided .rk-iname, .rk-voided .rk-q, .rk-ticket.void .rk-iname, .rk-ticket.void .rk-q { text-decoration:line-through; }
 		.rk-vtag { display:inline-block; background:var(--rs-danger); color:var(--rs-on-danger); border-radius:4px; padding:0 6px; font-size:12px; text-decoration:none; }
 		.rk-mod { font-size:14px; font-weight:400; color:var(--rs-muted); }
+		.rk-offline { margin:8px 12px 0; padding:8px 10px; border-radius:var(--rs-radius); background:var(--rs-held-soft); color:var(--rs-held-ink); font-size:13px; font-weight:700; }
 		.rk-note { font-size:14px; font-weight:700; color:var(--rs-danger-ink); }
 		.rk-sides { font-size:15px; font-weight:700; color:var(--rs-held-ink); }
 		.rk-sides .resto-without { color:var(--rs-danger-ink); font-weight:800; font-size:18px; }
