@@ -41,12 +41,13 @@ def clear_cache(doc=None, method=None):
 	frappe.cache.delete_value(CACHE_KEY)
 
 
-def get_station(item_code):
+def get_station(item_code, item_group=None):
+	"""item_group: the item's, when already read (a whole menu asks for each dish)."""
 	routing = get_routing()
 	if item_code in routing["items"]:
 		return routing["items"][item_code]
 
-	group = frappe.get_cached_value("Item", item_code, "item_group")
+	group = item_group or frappe.get_cached_value("Item", item_code, "item_group")
 	seen = set()
 	while group and group not in seen:
 		if group in routing["groups"]:

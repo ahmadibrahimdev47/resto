@@ -3,9 +3,12 @@ beside the discounts given by hand.
 
 Two views of the submitted bills of a period (returns taken off): a row per offer, or a row per bill it
 was on. The discounts add up to the daily sales report's. What is left after cost is the dishes' net
-sales less their real cost from the stock ledger: for a coupon or an order discount, the whole bill's.
+sales less their real cost from the stock ledger: for a coupon or an order discount, the whole bill's;
+for a gift («buy 2 get 1»), the dishes bought to earn it too, on whichever bill of the order they are.
 Loyalty points are a way of paying, not a discount: they are in the figures on top only.
 """
+
+import math
 
 import frappe
 from frappe import _
@@ -16,6 +19,7 @@ from resto.resto.report_utils import cost_by_invoice_row, invoice_condition, pre
 
 HAND_ITEM = "Item Discounts by Hand"
 HAND_ORDER = "Order Discounts by Hand"
+GIFT = "Buy and Get"
 
 
 def execute(filters=None):
@@ -47,7 +51,7 @@ def _entries(filters):
 			left join `tabSales Invoice` orig on si.is_return = 1 and orig.name = si.return_against
 			where {invoice_condition()} and (si.base_discount_amount != 0 or exists (
 				select 1 from `tabSales Invoice Item` d where d.parent = si.name
-					and (d.discount_percentage > 0 or ifnull(d.resto_offer, '') != '')))
+					and (d.discount_percentage > 0 or ifnull(d.resto_offer, '') != '' or ifnull(d.resto_set_offer, '') != '')))
 			order by si.posting_date, si.posting_time, si.name""",
 			filters,
 			as_dict=True,
@@ -56,7 +60,9 @@ def _entries(filters):
 	if not bills:
 		return []
 	cost = cost_by_invoice_row(filters)
-	types = dict(frappe.get_all("Resto Offer", fields=["name", "offer_type"], as_list=True))
+	offers = {o.name: o for o in frappe.get_all("Resto Offer", fields=["name", "offer_type", "buy_qty", "get_qty"])}
+	types = {name: o.offer_type for name, o in offers.items()}
+	gifts, bought = {}, {}  # (order, offer) -> gifts given; the rows bought for them
 	out, bill_cost = {}, {}
 
 	def entry(bill, offer, kind):
@@ -68,7 +74,7 @@ def _entries(filters):
 	rows = frappe.db.sql(
 		"""select sii.name, sii.parent, sii.item_name, sii.stock_qty as qty, sii.base_net_amount as net_sales,
 			if(sii.discount_percentage > 0, sii.qty * sii.price_list_rate - sii.amount, 0) * si.conversion_rate as discount,
-			sii.discount_percentage, sii.resto_offer, sii.resto_discount_reason
+			sii.discount_percentage, sii.resto_offer, sii.resto_set_offer, sii.resto_discount_reason
 		from `tabSales Invoice Item` sii join `tabSales Invoice` si on si.name = sii.parent
 		where sii.parent in %s order by sii.parent, sii.idx""",
 		[tuple(bills)],
@@ -77,6 +83,11 @@ def _entries(filters):
 	for r in rows:
 		c = flt(cost.get(r.name))
 		bill_cost[r.parent] = flt(bill_cost.get(r.parent)) + c
+		if r.resto_offer and types.get(r.resto_offer) == GIFT:
+			key = (bills[r.parent].order_key, r.resto_offer)
+			gifts[key] = flt(gifts.get(key)) + abs(flt(r.qty))
+		elif r.resto_set_offer and types.get(r.resto_set_offer) == GIFT:
+			bought.setdefault((bills[r.parent].order_key, r.resto_set_offer), []).append((r, c))
 		if not r.resto_offer and flt(r.discount_percentage) <= 0:
 			continue
 		e = entry(bills[r.parent], r.resto_offer or None, types.get(r.resto_offer) if r.resto_offer else HAND_ITEM)
@@ -87,6 +98,23 @@ def _entries(filters):
 		note = r.item_name if r.resto_offer else " · ".join(filter(None, [r.item_name, r.resto_discount_reason]))
 		if note not in e.notes:
 			e.notes.append(note)
+	# The dearest dishes are the ones the gift was earned with, as the offer is worked out; what was
+	# ordered beyond its sets is an ordinary sale.
+	for key, given in gifts.items():
+		offer = offers[key[1]]
+		need = math.ceil(given / max(cint(offer.get_qty), 1) - 1e-6) * cint(offer.buy_qty)
+		for r, c in sorted(bought.get(key, []), key=lambda x: -flt(x[0].net_sales) / (flt(x[0].qty) or 1)):
+			have = abs(flt(r.qty))
+			part = min(have, need) / have if have else 0
+			if part <= 0:
+				continue
+			need -= have * part
+			e = entry(bills[r.parent], offer.name, GIFT)
+			e.qty += flt(r.qty) * part
+			e.net_sales += flt(r.net_sales) * part
+			e.cost += c * part
+			if r.item_name not in e.notes:
+				e.notes.append(r.item_name)
 	for b in bills.values():
 		if not flt(b.discount):
 			continue

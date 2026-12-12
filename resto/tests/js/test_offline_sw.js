@@ -18,7 +18,8 @@ function worker(answer) {
 	const on = {};
 	const address = (r) => new URL(typeof r === "string" ? r : r.url, ORIGIN).href;
 	const sandbox = {
-		URL, Response, Promise, Error, Set, Math, setTimeout, clearTimeout, console,
+		URL, Response, Promise, Error, Set, Math, clearTimeout, console,
+		setTimeout: (fn, ms) => setTimeout(fn, ms / 1000), // its 8 seconds are 8 ms here
 		self: { location: { origin: ORIGIN }, addEventListener: (name, fn) => (on[name] = fn), skipWaiting() {}, clients: { claim() {} } },
 		fetch: async (r, init) => answer(new URL(r.url).pathname, init),
 		caches: {
@@ -124,6 +125,22 @@ test("nothing kept yet: the browser's own error, not a blank page", async () => 
 	const { state, w } = site();
 	state.up = false;
 	await assert.rejects(w.go("/desk/resto-floor"));
+});
+
+test("a slow server: the copy when one is kept, else the server is waited for", async () => {
+	let slow = true;
+	const w = worker(async (p) => {
+		if (slow) await new Promise((done) => setTimeout(done, 60));
+		return html(`fresh ${p}`);
+	});
+	// A new device: no copy of the page or of its files.
+	assert.equal(await (await w.go("/desk/resto-floor")).text(), "fresh /desk/resto-floor");
+	assert.equal(await (await w.go("/assets/a.js", "no-cors")).text(), "fresh /assets/a.js");
+	assert.ok(w.kept().includes("/desk"));
+	// Kept now: shown at once.
+	assert.equal(await (await w.go("/desk/resto-order")).text(), "fresh /desk/resto-floor");
+	slow = false;
+	assert.equal(await (await w.go("/desk/resto-order")).text(), "fresh /desk/resto-order");
 });
 
 test("a proxy that says the server is down gives the copy; a page's own error does not", async () => {

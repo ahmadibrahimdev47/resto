@@ -389,6 +389,18 @@ SALES_INVOICE_FIELDS = {
 			"read_only": 1,
 			"print_hide": 1,
 		},
+		# The dishes bought at their own price on a line with a gift offer (D-376): «العروض والخصومات» counts
+		# them with the gift they earned.
+		{
+			"fieldname": "resto_set_offer",
+			"fieldtype": "Link",
+			"options": "Resto Offer",
+			"label": "Bought with the Offer",
+			"insert_after": "resto_offer",
+			"read_only": 1,
+			"hidden": 1,
+			"print_hide": 1,
+		},
 		# The dishes of one combo carry the same id (D-374): the receipt prints them as one line.
 		{
 			"fieldname": "resto_combo",

@@ -65,10 +65,11 @@ def get_all_groups():
 	return groups
 
 
-def groups_for_item(item_code):
-	"""Modifier groups shown for an item (by item, or its item group and parents)."""
+def groups_for_item(item_code, item_group=None):
+	"""Modifier groups shown for an item (by item, or its item group and parents). item_group: the item's,
+	when already read: on a whole menu, reading each item for it takes most of the time (D-376)."""
 	chain = []
-	group = frappe.get_cached_value("Item", item_code, "item_group")
+	group = item_group or frappe.get_cached_value("Item", item_code, "item_group")
 	while group and group not in chain:
 		chain.append(group)
 		group = frappe.get_cached_value("Item Group", group, "parent_item_group")

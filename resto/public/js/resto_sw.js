@@ -50,9 +50,13 @@ const FRESH = { cache: "no-store" };
 
 const down = (res) => !res || [502, 503, 504].includes(res.status);
 
-function timed(request, init) {
+// The server's answer. One slower than WAIT_MS is given up for the copy kept; with none kept (a new
+// device, or new files after an update) the server is waited for, as the browser itself would.
+function timed(request, init, copy) {
 	return new Promise((resolve, reject) => {
-		const t = setTimeout(() => reject(new Error("timeout")), WAIT_MS);
+		const t = setTimeout(() => {
+			kept(copy).then((found) => found && reject(new Error("timeout")), () => {});
+		}, WAIT_MS);
 		fetch(request, init).then(
 			(r) => {
 				clearTimeout(t);
@@ -76,7 +80,7 @@ async function page(request) {
 	const at = offline_path(url.pathname);
 	let res;
 	try {
-		res = await timed(request, FRESH);
+		res = await timed(request, FRESH, SHELL);
 		if (down(res)) throw new Error("down");
 		// The desk as it really came (not a redirect to the login): every one of its pages is the same
 		// page, the address decides what it shows, so one copy does for all.
@@ -109,7 +113,7 @@ async function trim(cache) {
 
 async function file(request) {
 	try {
-		const res = await timed(request);
+		const res = await timed(request, undefined, request);
 		if (down(res)) throw new Error("down");
 		if (res.ok && res.type === "basic") {
 			const cache = await caches.open(CACHE);

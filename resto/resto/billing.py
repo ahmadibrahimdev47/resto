@@ -153,6 +153,8 @@ def build_invoice(order, lines=None, customer=None):
 				si.items[-1].resto_discount_reason = row.get("line_discount_reason")
 				si.items[-1].resto_discount_by = row.get("line_discount_by")
 				si.items[-1].resto_offer = row.get("resto_offer")  # D-361
+			if not row.get("combo"):
+				si.items[-1].resto_set_offer = row.get("set_offer")  # bought for a gift (D-376)
 			prices.append((flt(row.rate), off, None))
 			food_total += part * discounted(row.rate, off)
 		rows = si.items[-len(parts) :]

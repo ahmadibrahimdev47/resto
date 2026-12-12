@@ -18,7 +18,7 @@ FILTERS = {"company": fx.COMPANY, "from_date": nowdate(), "to_date": nowdate()}
 
 
 class TestOffersReport(OfferCase):
-	SETTINGS = {**OfferCase.SETTINGS, "coupons": 1}
+	SETTINGS = {**OfferCase.SETTINGS, "coupons": 1, "quantity_offers": 1}
 
 	def run_report(self, **kw):
 		_columns, rows, _m, _chart, summary = report.execute({**FILTERS, **kw})
@@ -64,6 +64,37 @@ class TestOffersReport(OfferCase):
 		self.assertEqual(only[frappe._("Discount Given")], 40)
 		day = next(r for r in daily.execute(dict(FILTERS))[1] if not r.get("is_total"))
 		self.assertAlmostEqual(summary[frappe._("Discount Given")], flt(day["discount"]), 2)
+
+	def test_a_gift_is_counted_with_the_dishes_bought_for_it(self):
+		from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return
+
+		offer = self.offer("Two and one", ["DISH-FRIES"], offer_type="Buy and Get", buy_qty=2, get_qty=1)
+		si = self.pay(self.order(("DISH-FRIES", 5)))  # one set of three, and two more
+		plain = next(d for d in si.items if d.item_code == "DISH-FRIES" and not d.resto_offer)
+		row = self.given()[0][offer]
+		self.assertEqual((row["orders"], flt(row["qty"]), flt(row["discount"])), (1, 3, 40))
+		self.assertEqual(flt(row["net_sales"], 2), flt(plain.base_net_amount / 2, 2))  # 2 of the 4 paid
+		self.assertEqual(round(row["discount_share"]), 33)
+		whole = self.run_report(view="Bills", offer=offer)[0]
+		self.assertEqual([(b["sales_invoice"], flt(b["qty"]), flt(b["discount"])) for b in whole], [(si.name, 3, 40)])
+
+		# The gift on another bill of the same order: the bills are added up.
+		order = self.order(("DISH-FRIES", 3))
+		line = frappe.get_doc("Resto Order", order).items[0].name
+		for _i in range(3):
+			part = json.dumps({line: 1})
+			bill = floor.get_bill(order, lines=part)
+			floor.settle(order, json.dumps([{"mode_of_payment": "Cash", "amount": bill["payable"]}]), lines=part)
+		row = self.given()[0][offer]
+		self.assertEqual((row["orders"], flt(row["qty"]), flt(row["discount"])), (2, 6, 80))
+
+		# Returned whole: nothing of it is left.
+		ret = make_sales_return(si.name)
+		ret.insert()
+		ret.submit()
+		after = self.given()[0][offer]
+		self.assertEqual((flt(after["qty"]), flt(after["discount"], 2)), (3, 40))
+		self.assertEqual(flt(after["net_sales"], 2), flt(plain.base_net_amount / 2, 2))
 
 	def test_a_return_is_taken_off_the_offer(self):
 		from erpnext.accounts.doctype.sales_invoice.sales_invoice import make_sales_return

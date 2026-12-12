@@ -487,7 +487,7 @@ def menu_data():
 					"rate": base_prices.get(it.name),
 					# The order type's price where it has its own (else the base rate above).
 					"rates": {t: own[it.name] for t, own in type_prices.items() if it.name in own},
-					"has_modifiers": bool(groups_for_item(it.name)),
+					"has_modifiers": bool(groups_for_item(it.name, it.item_group)),
 					**({"open_price": 1, "open_price_max": open_dishes[it.name]} if it.name in open_dishes else {}),
 				}
 			)

@@ -89,7 +89,7 @@ def get_state(station=None):
 	if station:
 		from resto.resto.routing import get_station
 
-		menu = [i for i in menu if get_station(i["item_code"]) == station]
+		menu = [i for i in menu if get_station(i["item_code"], i["item_group"]) == station]
 	return {**state(), "menu": menu}
 
 
@@ -164,7 +164,7 @@ def _ran_out():
 	from resto.resto.doctype.resto_recipe.resto_recipe import PREPARED
 
 	rows = frappe.db.sql(
-		"""select r.item as item_code, i.item_name, b.actual_qty,
+		"""select r.item as item_code, i.item_name, i.stock_uom, b.actual_qty,
 			(select max(timestamp(sle.posting_date, sle.posting_time)) from `tabStock Ledger Entry` sle
 				where sle.item_code = r.item and sle.warehouse = b.warehouse and sle.actual_qty > 0 and sle.is_cancelled = 0) as stocked_at
 		from `tabResto Recipe` r
@@ -213,7 +213,7 @@ def _suggestion(row, station, menu, out, uses):
 	using = _dishes_using(row.item_code, uses)
 	dishes = [i for i in menu if i["item_code"] in using and i["item_code"] not in out]
 	if station:
-		dishes = [i for i in dishes if get_station(i["item_code"]) == station]
+		dishes = [i for i in dishes if get_station(i["item_code"], i["item_group"]) == station]
 	if not dishes:
 		return None
 	return {
@@ -221,17 +221,17 @@ def _suggestion(row, station, menu, out, uses):
 		"prep_name": row.item_name,
 		"qty": row.actual_qty,
 		"dishes": [{"item_code": i["item_code"], "item_name": i["item_name"]} for i in dishes],
-		**_prep_hint(row.item_code),
+		**_prep_hint(row.item_code, row.stock_uom),
 	}
 
 
-def _prep_hint(prep_item):
+def _prep_hint(prep_item, stock_uom):
 	"""For «تحضير» on a suggestion (D-331): whether this user records prep, the stock unit, and the
 	recipe's yield as the hint."""
 	recipe = _prep_recipe(prep_item)
 	return {
 		"can_prep": int(bool(recipe) and frappe.has_permission("Resto Prep", "create")),
-		"uom": frappe.get_cached_value("Item", prep_item, "stock_uom"),
+		"uom": stock_uom,
 		"yield_qty": recipe.quantity if recipe else 0,
 		"yield_uom": recipe.uom if recipe else "",
 	}

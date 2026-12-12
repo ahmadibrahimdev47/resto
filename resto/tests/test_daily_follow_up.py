@@ -233,6 +233,21 @@ class TestDailyFollowUp(IntegrationTestCase):
 		# Every screen asks for this again and again: the recipes are read once, not per dish and ingredient.
 		self.assertLessEqual(queries(6) - queries(1), 10)
 
+	def test_the_menu_is_read_without_opening_each_dish(self):
+		read = frappe.get_cached_value
+		opened = []
+
+		def cached(doctype, *args, **kw):
+			opened.append(doctype)
+			return read(doctype, *args, **kw)
+
+		row = frappe._dict(item_code="PREP-PATTY", item_name="Patty", stock_uom="Nos", actual_qty=0, stocked_at=now_datetime())
+		with patch.object(frappe, "get_cached_value", side_effect=cached), patch.object(sold_out, "_ran_out", return_value=[row]):
+			self.assertTrue(floor.menu_data()["items"])
+			self.assertEqual(len(sold_out.prep_suggestions("Grill")), 1)
+		# The first reading after an update: a whole Item document for every dish took half a minute.
+		self.assertNotIn("Item", opened)
+
 	def test_marking_only_ticked_dishes_and_prepping_from_the_run_out(self):
 		prep = "PREP-PATTY"
 		key = f"resto_prep_out_dismissed:{prep}"
